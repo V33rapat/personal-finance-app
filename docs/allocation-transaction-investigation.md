@@ -55,6 +55,23 @@ deletes only fixtures it created; the local database must not be a remote proxy.
 
 ## Isolated integration tests
 
+Wallet listing now reads committed stored balances without trying to repair
+them. The local test helper `test/wallet-balance-audit.ts` compares stored
+balances with active income minus expenses and direct child totals in a
+single PostgreSQL statement, scoped to one fixture user. It returns only
+checked and mismatched counts. The fixtures confirmed one deliberate mismatch
+remained untouched by a wallet read, and zero mismatches after allocation
+committed across source, destination and parent wallets. There is no
+production audit or reconciliation in this change; investigate and approve
+any correction separately rather than assuming a mismatch should be rewritten.
+
+The dedicated integration suite passed 13 cases in each of five consecutive
+runs. For double deletes and both allocation update/delete orders, a separate
+PostgreSQL connection confirmed the second request was blocked before the
+first was released. Tests check the expected rejection type, final balances,
+and that deleted records have no active paired transactions. This does not
+establish behavior for all cross-wallet lock orders or the cause of P2028.
+
 Provision a disposable local PostgreSQL database named
 `walpaca_allocation_test` and apply this branch's migrations to that database
 only. Never use a production database, a shared database, or personal data.
