@@ -12,6 +12,7 @@ const createdAt = new Date('2026-07-20T00:00:00.000Z');
 type TransactionCallback = (tx: PrismaTransaction) => Promise<unknown>;
 
 type PrismaMock = {
+  $queryRaw: jest.Mock;
   $transaction: jest.MockedFunction<
     (callback: TransactionCallback) => Promise<unknown>
   >;
@@ -81,6 +82,7 @@ describe('AllocationService', () => {
 
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'allocation-1' }]),
       $transaction: jest.fn() as PrismaMock['$transaction'],
       money_allocations: {
         create: jest.fn(),

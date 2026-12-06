@@ -29,10 +29,15 @@ integration('allocation integration (dedicated local database)', () => {
   let userId: string;
   let sourceId: string;
   let destinations: string[];
+  let operationCount = 0;
 
   beforeAll(async () => {
     validateTestDatabase(databaseUrl!);
     prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    prisma.$use(async (params, next) => {
+      operationCount++;
+      return next(params) as Promise<unknown>;
+    });
     await prisma.$connect();
     transfer = new TransferService(prisma as PrismaService);
     allocation = new AllocationService(prisma as PrismaService, transfer);
@@ -103,7 +108,11 @@ integration('allocation integration (dedicated local database)', () => {
   it.each([1, 4, 10])(
     'creates %i transfers with matching records and balances',
     async (count) => {
+      operationCount = 0;
       const result = await allocation.create(userId, values(count));
+      console.log(
+        `Allocation destinations=${count} prisma_operations=${operationCount}`,
+      );
       expect(result.destinations).toHaveLength(count);
       expect(
         await prisma.transfers.count({ where: { allocation_id: result.id } }),
@@ -189,5 +198,82 @@ integration('allocation integration (dedicated local database)', () => {
         where: { wallet_id: { in: [sourceId, ...destinations] } },
       }),
     ).toBe(8);
+  });
+
+  it('reverses an allocation at most once when deleted concurrently', async () => {
+    await prisma.wallets.update({
+      where: { id: destinations[0] },
+      data: { balance: 100 },
+    });
+    const created = await allocation.create(userId, values(1));
+    const results = await Promise.allSettled([
+      allocation.delete(userId, created.id),
+      allocation.delete(userId, created.id),
+    ]);
+    expect(
+      results.filter((result) => result.status === 'fulfilled'),
+    ).toHaveLength(1);
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    expect(
+      wallets.find((wallet) => wallet.id === sourceId)?.balance.toString(),
+    ).toBe('100');
+    expect(
+      wallets
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toString(),
+    ).toBe('100');
+  });
+
+  it('keeps balances consistent when the same allocation is updated concurrently', async () => {
+    const created = await allocation.create(userId, values(1));
+    const results = await Promise.allSettled([
+      allocation.update(userId, created.id, values(1, 20)),
+      allocation.update(userId, created.id, values(1, 30)),
+    ]);
+    expect(results.every((result) => result.status === 'fulfilled')).toBe(true);
+    const final = await allocation.findOne(userId, created.id);
+    const amount = Number(final.amount);
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    expect(
+      wallets.find((wallet) => wallet.id === sourceId)?.balance.toNumber(),
+    ).toBe(100 - amount);
+    expect(
+      wallets
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toNumber(),
+    ).toBe(amount);
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: created.id, deleted_at: null },
+      }),
+    ).toBe(1);
+  });
+
+  it('restores balances when update and delete race', async () => {
+    const created = await allocation.create(userId, values(1));
+    await Promise.allSettled([
+      allocation.update(userId, created.id, values(1, 20)),
+      allocation.delete(userId, created.id),
+    ]);
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    expect(
+      wallets.find((wallet) => wallet.id === sourceId)?.balance.toString(),
+    ).toBe('100');
+    expect(
+      wallets
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toString(),
+    ).toBe('0');
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: created.id, deleted_at: null },
+      }),
+    ).toBe(0);
   });
 });

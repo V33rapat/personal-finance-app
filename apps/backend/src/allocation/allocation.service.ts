@@ -104,6 +104,7 @@ export class AllocationService {
 
   async update(userId: string, id: string, dto: UpdateAllocationDto) {
     return this.runTransaction('update', undefined, async (tx) => {
+      await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
       const values = this.toUpdateValues(existing, dto);
       const affectsBalance = this.hasBalanceAffectingChanges(existing, values);
@@ -154,6 +155,7 @@ export class AllocationService {
 
   async delete(userId: string, id: string) {
     return this.runTransaction('delete', undefined, async (tx) => {
+      await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
       const deletedAt = new Date();
 
@@ -196,6 +198,21 @@ export class AllocationService {
         transferValues,
         allocationId,
       );
+    }
+  }
+
+  private async lockAllocation(
+    tx: PrismaTransaction,
+    userId: string,
+    id: string,
+  ) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM money_allocations
+      WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL
+      FOR UPDATE
+    `;
+    if (rows.length === 0) {
+      throw new NotFoundException('Money allocation not found');
     }
   }
 

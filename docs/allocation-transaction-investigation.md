@@ -9,8 +9,18 @@ confirmed causes without measurements. Do not retry a financial request whose
 commit outcome is unknown until its result has been checked.
 
 The unit-test baseline at production commit 9b21d91 was 20 suites and 136
-tests passing. No baseline PostgreSQL query count, latency, rollback, or
-concurrency result is available until a dedicated test database is running.
+tests passing. On local PostgreSQL 17, the allocation create path executed
+11, 32, and 74 Prisma middleware operations for 1, 4, and 10 destination
+wallets respectively. These are Prisma operations, not measured SQL statement
+counts or production round trips. Single local runs took approximately 28,
+47, and 97 ms; these are not production latency or a benchmark distribution.
+
+Integration testing exposed double reversal when two requests deleted the
+same allocation concurrently while the destination had a sufficient balance.
+Allocation updates and deletes now lock the allocation row in the transaction
+before reading it. The local suite passed rollback and concurrent create,
+update, and delete cases after the fix. This race is not evidence of the
+production P2028 root cause.
 
 ## Isolated integration tests
 
@@ -30,12 +40,13 @@ pnpm exec jest --config ./test/jest-e2e.json --runInBand allocation.integration.
 
 The suite creates test users and wallets and deletes those records afterward.
 It tests one, four, and ten destinations, a forced mid-allocation failure,
-and concurrent allocations. A skipped suite is not a passing database test.
+and concurrent allocations, updates, and deletes. A skipped suite is not a
+passing database test.
 
 ## Follow-up before deployment
 
-- Run the isolated integration suite and add update/delete concurrency cases.
-- Measure query counts and duration before and after any proposed optimization.
+- Extend concurrency coverage to standalone transfers and parent wallets.
+- Measure SQL query counts and duration before and after any proposed optimization.
 - Test against a separate pooler/staging environment with representative latency.
 - Investigate transaction timings, connection pressure, and lock waits before
   considering timeout or pooler changes.
