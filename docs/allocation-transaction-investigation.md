@@ -55,6 +55,30 @@ deletes only fixtures it created; the local database must not be a remote proxy.
 
 ## Isolated integration tests
 
+### Ordered wallet locks
+
+Transfer and Allocation now lock the complete set of affected wallets and
+their parents in ascending wallet ID order before the first balance write.
+The opposing transfer test now confirms an actual PostgreSQL lock wait and
+requires both requests to commit with balanced ledger records. Integration
+passed 19 tests per run for five runs; the Nest E2E suites passed 16 tests
+across five suites, unit tests passed 152, and build and lint passed.
+
+Local allocation benchmark (10 measured requests per destination count):
+
+| Destinations | SQL events before / after | Median total ms before / after |
+| --- | --- | --- |
+| 1 | 21 / 23 | 16.37 / 23.27 |
+| 4 | 57 / 59 | 41.81 / 53.28 |
+| 10 | 129 / 131 | 92.71 / 104.20 |
+
+The two additional statements discover the wallet hierarchy and lock the
+complete set. Timings were sampled in separate local runs and do not isolate
+lock cost or estimate production pooler latency. Manual transaction writes
+and wallet moves/deletes do not share this lock protocol; overlapping
+operations outside Transfer and Allocation can still contend or deadlock.
+The production P2028 cause remains unconfirmed.
+
 Wallet listing now reads committed stored balances without trying to repair
 them. The local test helper `test/wallet-balance-audit.ts` compares stored
 balances with active income minus expenses and direct child totals in a
