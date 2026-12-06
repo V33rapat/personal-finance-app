@@ -14,6 +14,7 @@ function createTransactionMock(wallets: WalletFixture[]) {
   let createdTransactionCount = 0;
 
   const delegates = {
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'transfer-1' }]),
     wallets: {
       findMany: jest.fn().mockResolvedValue(wallets),
       findUnique: jest
@@ -50,6 +51,7 @@ function createTransactionMock(wallets: WalletFixture[]) {
     },
     transfers: {
       create: jest.fn().mockResolvedValue({ id: 'transfer-1' }),
+      findFirst: jest.fn(),
       update: jest.fn(),
     },
   };
@@ -89,8 +91,14 @@ function expectWalletEligibilityFilter(
 
 describe('TransferService', () => {
   it('rejects deleting a transfer managed by a money allocation', async () => {
-    const service = new TransferService({} as PrismaService);
-    jest.spyOn(service, 'findOne').mockResolvedValue({
+    const { tx, delegates } = createTransactionMock([]);
+    const prisma = {
+      $transaction: jest.fn((callback: (tx: PrismaTransaction) => unknown) =>
+        callback(tx),
+      ),
+    } as unknown as PrismaService;
+    const service = new TransferService(prisma);
+    delegates.transfers.findFirst.mockResolvedValue({
       id: 'transfer-1',
       allocation_id: 'allocation-1',
     } as Awaited<ReturnType<TransferService['findOne']>>);
@@ -196,7 +204,7 @@ describe('TransferService', () => {
         ),
       } as unknown as PrismaService;
       const service = new TransferService(prisma);
-      jest.spyOn(service, 'findOne').mockResolvedValue({
+      delegates.transfers.findFirst.mockResolvedValue({
         id: 'transfer-1',
         allocation_id: null,
         from_wallet_id: 'source',

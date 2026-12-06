@@ -226,6 +226,63 @@ integration('allocation integration (dedicated local database)', () => {
     ).toBe('100');
   });
 
+  it('reverses a standalone transfer at most once when deleted concurrently', async () => {
+    await prisma.wallets.update({
+      where: { id: destinations[0] },
+      data: { balance: 100 },
+    });
+    const created = await transfer.create(userId, {
+      from_wallet_id: sourceId,
+      to_wallet_id: destinations[0],
+      amount: 10,
+      transfer_date: '2026-01-01',
+    });
+    const results = await Promise.allSettled([
+      transfer.delete(userId, created.id),
+      transfer.delete(userId, created.id),
+    ]);
+    expect(
+      results.filter((result) => result.status === 'fulfilled'),
+    ).toHaveLength(1);
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    expect(
+      wallets.find((wallet) => wallet.id === sourceId)?.balance.toString(),
+    ).toBe('100');
+    expect(
+      wallets
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toString(),
+    ).toBe('100');
+  });
+
+  it('keeps standalone transfer balances consistent across concurrent updates', async () => {
+    const created = await transfer.create(userId, {
+      from_wallet_id: sourceId,
+      to_wallet_id: destinations[0],
+      amount: 10,
+      transfer_date: '2026-01-01',
+    });
+    const results = await Promise.allSettled([
+      transfer.update(userId, created.id, { amount: 20 }),
+      transfer.update(userId, created.id, { amount: 30 }),
+    ]);
+    expect(results.every((result) => result.status === 'fulfilled')).toBe(true);
+    const final = await transfer.findOne(userId, created.id);
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    expect(
+      wallets.find((wallet) => wallet.id === sourceId)?.balance.toNumber(),
+    ).toBe(100 - final.amount.toNumber());
+    expect(
+      wallets
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toNumber(),
+    ).toBe(final.amount.toNumber());
+  });
+
   it('keeps balances consistent when the same allocation is updated concurrently', async () => {
     const created = await allocation.create(userId, values(1));
     const results = await Promise.allSettled([

@@ -22,6 +22,11 @@ before reading it. The local suite passed rollback and concurrent create,
 update, and delete cases after the fix. This race is not evidence of the
 production P2028 root cause.
 
+The same double-reversal race was reproduced in standalone transfer deletion.
+Standalone transfer updates and deletes now lock the transfer row and read its
+current state within the same transaction. Local integration tests cover
+concurrent standalone transfer deletes and updates.
+
 ## Isolated integration tests
 
 Provision a disposable local PostgreSQL database named
@@ -45,7 +50,7 @@ passing database test.
 
 ## Follow-up before deployment
 
-- Extend concurrency coverage to standalone transfers and parent wallets.
+- Extend concurrency coverage to parent wallets and mixed operations.
 - Measure SQL query counts and duration before and after any proposed optimization.
 - Test against a separate pooler/staging environment with representative latency.
 - Investigate transaction timings, connection pressure, and lock waits before

@@ -131,11 +131,9 @@ export class TransferService {
   }
 
   async update(userId: string, id: string, dto: UpdateTransferDto) {
-    const existing = await this.findOne(userId, id);
-    this.assertStandaloneTransfer(existing.allocation_id);
-    const values = this.toUpdateValues(existing, dto);
-
     return this.prisma.$transaction(async (tx) => {
+      const existing = await this.lockStandaloneTransfer(tx, userId, id);
+      const values = this.toUpdateValues(existing, dto);
       const transferDate = this.toTransferDate(values.transfer_date);
       const affectsBalance = this.hasBalanceAffectingChanges(existing, values);
 
@@ -215,12 +213,34 @@ export class TransferService {
   }
 
   async delete(userId: string, id: string) {
-    const existing = await this.findOne(userId, id);
-    this.assertStandaloneTransfer(existing.allocation_id);
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await this.lockStandaloneTransfer(tx, userId, id);
+      return this.reverseAndSoftDeleteInTransaction(tx, userId, existing);
+    });
+  }
 
-    return this.prisma.$transaction((tx) =>
-      this.reverseAndSoftDeleteInTransaction(tx, userId, existing),
-    );
+  private async lockStandaloneTransfer(
+    tx: PrismaTransaction,
+    userId: string,
+    id: string,
+  ) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT t.id FROM transfers t
+      JOIN wallets source ON source.id = t.from_wallet_id
+      JOIN wallets destination ON destination.id = t.to_wallet_id
+      WHERE t.id = ${id}::uuid AND t.deleted_at IS NULL
+        AND source.user_id = ${userId}::uuid AND source.deleted_at IS NULL
+        AND destination.user_id = ${userId}::uuid AND destination.deleted_at IS NULL
+      FOR UPDATE OF t
+    `;
+    if (rows.length === 0) throw new NotFoundException('Transfer not found');
+    const existing = await tx.transfers.findFirst({
+      where: { id, ...this.getUserTransferWhere(userId) },
+      include: transferInclude,
+    });
+    if (!existing) throw new NotFoundException('Transfer not found');
+    this.assertStandaloneTransfer(existing.allocation_id);
+    return existing;
   }
 
   async updateMetadataInTransaction(
