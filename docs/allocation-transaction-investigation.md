@@ -27,6 +27,32 @@ Standalone transfer updates and deletes now lock the transfer row and read its
 current state within the same transaction. Local integration tests cover
 concurrent standalone transfer deletes and updates.
 
+## SQL baseline: 2026-12-06
+
+The dedicated local PostgreSQL 17.10 database was measured with Prisma query
+events, two warm-up runs and ten measured runs per destination count. All
+rounds passed balance and record checks. Each measured round recorded the
+same statement breakdown:
+
+| Destinations | SQL events | SELECT | INSERT | UPDATE | Transaction control | Total ms min / median / max | Sum of event duration ms min / median / max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 21 | 13 | 4 | 2 | 2 | 15.56 / 16.37 / 19.09 | 1 / 1 / 1 |
+| 4 | 57 | 34 | 13 | 8 | 2 | 40.36 / 41.81 / 44.37 | 1 / 1 / 1 |
+| 10 | 129 | 76 | 31 | 20 | 2 | 87.09 / 92.71 / 105.18 | 1 / 1 / 2 |
+
+Reported event durations have millisecond granularity, so short queries can
+report zero and their sum is not a precise measure of database or network
+time. Statement count is not necessarily network round trips. No production or
+pooler latency is represented. Candidate areas for further inspection include
+repeated per-transfer wallet lookups and response relation loads; no query
+optimization has been implemented based on this measurement alone.
+
+To repeat, set `ALLOCATION_TEST_DATABASE_URL` in the test process only, then run
+`pnpm exec ts-node scripts/benchmark-allocation-sql.ts`. The benchmark refuses
+other database names and non-local targets, does not fall back to
+`DATABASE_URL`, and never prints SQL text or query parameters. Its cleanup
+deletes only fixtures it created; the local database must not be a remote proxy.
+
 ## Isolated integration tests
 
 Provision a disposable local PostgreSQL database named
