@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma, PrismaClient } from '@prisma/client';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { AllocationService } from '../src/allocation/allocation.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { TransferService } from '../src/transfer/transfer.service';
@@ -308,14 +312,7 @@ integration('allocation integration (dedicated local database)', () => {
     },
   );
 
-  async function deadlockCount() {
-    const [row] = await observer.$queryRaw<Array<{ deadlocks: bigint }>>`
-      SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()
-    `;
-    return row.deadlocks;
-  }
-
-  it('checks rollback when opposing transfers hold each other’s wallet lock', async () => {
+  it('commits opposing transfers after the second waits for wallet locks', async () => {
     const other = destinations[0];
     await prisma.wallets.update({
       where: { id: other },
@@ -323,18 +320,6 @@ integration('allocation integration (dedicated local database)', () => {
     });
     await seedSourceLedger();
     await seedSourceLedger(other);
-    const before = await deadlockCount();
-    let arrivals = 0;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    pauseAfter = async (params) => {
-      if (params.model === 'wallets' && params.action === 'updateMany') {
-        arrivals++;
-        await gate;
-      }
-    };
     const move = (from: string, to: string) =>
       transfer.create(userId, {
         from_wallet_id: from,
@@ -342,57 +327,22 @@ integration('allocation integration (dedicated local database)', () => {
         amount: 10,
         transfer_date: '2026-01-01',
       });
-    const settled = Promise.allSettled([
-      move(sourceId, other),
-      move(other, sourceId),
-    ]);
-    try {
-      await awaitCondition(
-        () => arrivals === 2,
-        'Both transfers must debit before crediting',
-      );
-    } finally {
-      release();
-      pauseAfter = undefined;
-      await settled;
+    const results = await race(
+      () => move(sourceId, other),
+      () => move(other, sourceId),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected')
+        throw new Error('Opposing transfer failed', { cause: result.reason });
     }
-    const results = await settled;
-    const rejected = results.find((result) => result.status === 'rejected');
-    const records = await expectTransfersMatchLedger(rejected ? 1 : 2);
-    if (rejected) {
-      const error: unknown = rejected.reason;
-      const prismaCode =
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2034'
-          ? 'P2034'
-          : error instanceof Prisma.PrismaClientUnknownRequestError &&
-              /code: "40P01"/.test(error.message)
-            ? 'PrismaClientUnknownRequestError (SQLSTATE 40P01)'
-            : undefined;
-      if (!prismaCode) {
-        throw new Error('Unexpected opposing transfer error', { cause: error });
-      }
-      await awaitCondition(
-        async () => (await deadlockCount()) === before + 1n,
-        'Prisma error did not correlate with a PostgreSQL deadlock',
-      );
-      console.log(
-        `Opposing transfers: PostgreSQL recorded one deadlock; Prisma returned ${prismaCode}.`,
-      );
-    } else {
-      console.log('Opposing transfers: both committed; no deadlock observed.');
-    }
+    await expectTransfersMatchLedger(2);
     const wallets = await prisma.wallets.findMany({
       where: { id: { in: [sourceId, other] } },
     });
-    for (const wallet of wallets) {
-      const expected = rejected
-        ? wallet.id === records[0].from_wallet_id
-          ? '90'
-          : '110'
-        : '100';
-      expect(wallet.balance.toString()).toBe(expected);
-    }
+    expect(wallets.map((wallet) => wallet.balance.toString())).toEqual([
+      '100',
+      '100',
+    ]);
   });
 
   it('reports stale balances without repairing them on read', async () => {
@@ -414,6 +364,80 @@ integration('allocation integration (dedicated local database)', () => {
     expect(
       await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } }),
     ).toEqual(stale);
+  });
+
+  it('locks all destinations before either allocation writes', async () => {
+    const [other, shared] = destinations;
+    await prisma.wallets.update({
+      where: { id: other },
+      data: { balance: 100 },
+    });
+    await seedSourceLedger();
+    await seedSourceLedger(other);
+    const first = values(2);
+    const second = {
+      ...first,
+      source_wallet_id: other,
+      destinations: [
+        { wallet_id: shared, amount: 10 },
+        { wallet_id: sourceId, amount: 10 },
+      ],
+    };
+    const results = await race(
+      () => allocation.create(userId, first),
+      () => allocation.create(userId, second),
+    );
+    expect(results.map((result) => result.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
+    await expectTransfersMatchLedger(4);
+  });
+
+  it('reverses the old destination and credits the new destination', async () => {
+    await seedSourceLedger();
+    const created = await allocation.create(userId, values(1));
+    await allocation.update(userId, created.id, {
+      destinations: [{ wallet_id: destinations[1], amount: 10 }],
+    });
+    const wallets = await prisma.wallets.findMany({
+      where: { user_id: userId },
+    });
+    const balances = new Map(
+      wallets.map((wallet) => [wallet.id, wallet.balance.toString()]),
+    );
+    expect(
+      [sourceId, ...destinations.slice(0, 2)].map((id) => balances.get(id)),
+    ).toEqual(['90', '0', '10']);
+    expect((await auditWalletBalances(observer, userId)).mismatched).toBe(0);
+  });
+
+  it('rejects a concurrent hierarchy change before writing any balances', async () => {
+    const parent = await prisma.wallets.create({
+      data: { user_id: userId, name: 'New parent' },
+    });
+    const result = await withPausedWriter(
+      (params) => params.model === 'wallets' && params.action === 'findMany',
+      () => allocation.create(userId, values(1)),
+      async () => {
+        await observer.wallets.update({
+          where: { id: destinations[0] },
+          data: { parent_wallet_id: parent.id },
+        });
+      },
+    );
+    expect(result.status === 'rejected' && result.reason).toBeInstanceOf(
+      ConflictException,
+    );
+    expect(
+      await prisma.money_allocations.count({ where: { user_id: userId } }),
+    ).toBe(0);
+    await expectNoActivePairedTransactions();
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.toString(),
+    ).toBe('100');
   });
 
   it('reads the committed snapshot without writing during an allocation', async () => {

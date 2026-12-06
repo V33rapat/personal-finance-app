@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTransferDto } from './dto/create-transfer.dto';
 import { UpdateTransferDto } from './dto/update-transfer.dto';
+import { lockWalletsForBalanceWrite } from '../wallet/wallet-write-lock';
 import {
   applyParentWalletBalanceDelta,
   applyWalletBalanceDelta,
@@ -45,11 +46,17 @@ export class TransferService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(userId: string, dto: CreateTransferDto) {
-    return this.prisma.$transaction((tx) =>
-      this.createInTransaction(tx, userId, this.toCreateValues(dto)),
-    );
+    const values = this.toCreateValues(dto);
+    return this.prisma.$transaction(async (tx) => {
+      await lockWalletsForBalanceWrite(tx, userId, [
+        values.from_wallet_id,
+        values.to_wallet_id,
+      ]);
+      return this.createInTransaction(tx, userId, values);
+    });
   }
 
+  // The transaction owner locks the complete wallet set before calling this helper.
   async createInTransaction(
     tx: PrismaTransaction,
     userId: string,
@@ -144,6 +151,12 @@ export class TransferService {
       }
 
       if (affectsBalance) {
+        await lockWalletsForBalanceWrite(tx, userId, [
+          existing.from_wallet_id,
+          existing.to_wallet_id,
+          values.from_wallet_id,
+          values.to_wallet_id,
+        ]);
         const { fromWallet, toWallet } = await this.getTransferWallets(
           tx,
           userId,
@@ -215,6 +228,10 @@ export class TransferService {
   async delete(userId: string, id: string) {
     return this.prisma.$transaction(async (tx) => {
       const existing = await this.lockStandaloneTransfer(tx, userId, id);
+      await lockWalletsForBalanceWrite(tx, userId, [
+        existing.from_wallet_id,
+        existing.to_wallet_id,
+      ]);
       return this.reverseAndSoftDeleteInTransaction(tx, userId, existing);
     });
   }

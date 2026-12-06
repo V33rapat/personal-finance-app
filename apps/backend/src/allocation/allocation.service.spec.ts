@@ -1,5 +1,9 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+
+jest.mock('../wallet/wallet-write-lock', () => ({
+  lockWalletsForBalanceWrite: jest.fn().mockResolvedValue(undefined),
+}));
 import { AllocationService } from './allocation.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {

@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { lockWalletsForBalanceWrite } from '../wallet/wallet-write-lock';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   PrismaTransaction,
@@ -62,10 +63,12 @@ export class AllocationService {
       'create',
       values.destinations.length,
       async (tx) => {
-        await this.assertEligibleWallets(tx, userId, [
+        const walletIds = [
           values.source_wallet_id,
           ...values.destinations.map((destination) => destination.wallet_id),
-        ]);
+        ];
+        await lockWalletsForBalanceWrite(tx, userId, walletIds);
+        await this.assertEligibleWallets(tx, userId, walletIds);
 
         const allocation = await tx.money_allocations.create({
           data: {
@@ -111,10 +114,18 @@ export class AllocationService {
       const updatedAt = new Date();
 
       if (affectsBalance) {
-        await this.assertEligibleWallets(tx, userId, [
+        const walletIds = [
           values.source_wallet_id,
           ...values.destinations.map((destination) => destination.wallet_id),
+        ];
+        await lockWalletsForBalanceWrite(tx, userId, [
+          ...walletIds,
+          ...existing.transfers.flatMap((transfer) => [
+            transfer.from_wallet_id,
+            transfer.to_wallet_id,
+          ]),
         ]);
+        await this.assertEligibleWallets(tx, userId, walletIds);
 
         for (const transfer of existing.transfers) {
           await this.transferService.reverseAndSoftDeleteInTransaction(
@@ -157,6 +168,14 @@ export class AllocationService {
     return this.runTransaction('delete', undefined, async (tx) => {
       await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      await lockWalletsForBalanceWrite(
+        tx,
+        userId,
+        existing.transfers.flatMap((transfer) => [
+          transfer.from_wallet_id,
+          transfer.to_wallet_id,
+        ]),
+      );
       const deletedAt = new Date();
 
       for (const transfer of existing.transfers) {
