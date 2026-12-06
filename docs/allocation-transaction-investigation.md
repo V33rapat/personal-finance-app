@@ -72,6 +72,31 @@ first was released. Tests check the expected rejection type, final balances,
 and that deleted records have no active paired transactions. This does not
 establish behavior for all cross-wallet lock orders or the cause of P2028.
 
+### Mixed operations and full-app regression
+
+- Allocation and standalone transfer both committed when crediting different
+  children of the same parent, regardless of which request held the parent
+  lock first. A separate connection verified the wait; wallet balances and
+  paired ledger records matched afterward.
+- Opposing standalone transfers deadlocked in all five controlled runs after
+  both had debited their respective sources. PostgreSQL recorded one deadlock
+  per run and Prisma 5.22 returned `PrismaClientUnknownRequestError` containing
+  SQLSTATE `40P01`. Exactly one transfer committed, and the aborted transfer
+  left no balance changes or ledger rows. The test passed by verifying this
+  rollback, not by eliminating the deadlock. Lock ordering remains a
+  follow-up; this does not explain production P2028.
+- Allocation integration: 16 passed per run across five runs. Full Nest E2E:
+  5 suites / 16 tests passed with open-handle detection (app, resource
+  authorization including Auth and Dashboard, Spending Budget, Release
+  Announcement, Financial Workflows). Unit: 149 passed. Build and lint passed.
+
+From `apps/backend`, run `pnpm exec ts-node scripts/run-local-db-e2e.ts`
+with an explicit `ALLOCATION_TEST_DATABASE_URL` for the dedicated loopback
+database. The launcher validates the URL before starting Jest and sets both
+Prisma datasource variables in that child only. Run the mixed tests serially
+without other workloads on this database so the deadlock-counter comparison
+can be attributed to the controlled run.
+
 Provision a disposable local PostgreSQL database named
 `walpaca_allocation_test` and apply this branch's migrations to that database
 only. Never use a production database, a shared database, or personal data.
