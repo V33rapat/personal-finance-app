@@ -1,13 +1,13 @@
 import { Module } from '@nestjs/common';
 import { CategoryController } from './category.controller';
 import { CategoryService } from './category.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaModule } from '../prisma/prisma.module';
 import { AuthModule } from '../auth/auth.module';
 import { SpendingBudgetModule } from '../spending-budget/spending-budget.module';
 
 @Module({
-  imports: [AuthModule, SpendingBudgetModule],
+  imports: [AuthModule, SpendingBudgetModule, PrismaModule],
   controllers: [CategoryController],
-  providers: [CategoryService, PrismaService],
+  providers: [CategoryService],
 })
 export class CategoryModule {}

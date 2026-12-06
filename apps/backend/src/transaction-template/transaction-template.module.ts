@@ -1,13 +1,13 @@
 import { Module } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaModule } from '../prisma/prisma.module';
 import { TransactionTemplateController } from './transaction-template.controller';
 import { TransactionTemplateService } from './transaction-template.service';
 import { AuthModule } from '../auth/auth.module';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, PrismaModule],
   controllers: [TransactionTemplateController],
-  providers: [TransactionTemplateService, PrismaService],
+  providers: [TransactionTemplateService],
   exports: [TransactionTemplateService],
 })
 export class TransactionTemplateModule {}
