@@ -48,6 +48,27 @@ interface AllocationValues {
   destinations: AllocationDestinationValues[];
 }
 
+interface CreateTiming {
+  stages: Array<{ name: string; ms: number }>;
+  failedStage?: string;
+}
+
+async function measure<T>(
+  timing: CreateTiming,
+  name: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const start = performance.now();
+  try {
+    return await work();
+  } catch (error) {
+    timing.failedStage = name;
+    throw error;
+  } finally {
+    timing.stages.push({ name, ms: Math.round(performance.now() - start) });
+  }
+}
+
 @Injectable()
 export class AllocationService {
   private readonly logger = new Logger(AllocationService.name);
@@ -58,6 +79,7 @@ export class AllocationService {
 
   async create(userId: string, dto: CreateAllocationDto) {
     const values = this.toCreateValues(dto);
+    const timing: CreateTiming = { stages: [] };
 
     return this.runTransaction(
       'create',
@@ -67,25 +89,34 @@ export class AllocationService {
           values.source_wallet_id,
           ...values.destinations.map((destination) => destination.wallet_id),
         ];
-        await lockWalletsForBalanceWrite(tx, userId, walletIds);
-        await this.assertEligibleWallets(tx, userId, walletIds);
+        await measure(timing, 'wallet_lock', () =>
+          lockWalletsForBalanceWrite(tx, userId, walletIds),
+        );
+        await measure(timing, 'wallet_eligibility', () =>
+          this.assertEligibleWallets(tx, userId, walletIds),
+        );
 
-        const allocation = await tx.money_allocations.create({
-          data: {
-            user_id: userId,
-            source_wallet_id: values.source_wallet_id,
-            amount: values.amount,
-            allocation_date: this.toAllocationDate(values.allocation_date),
-            note: values.note,
-          },
-        });
+        const allocation = await measure(timing, 'allocation_insert', () =>
+          tx.money_allocations.create({
+            data: {
+              user_id: userId,
+              source_wallet_id: values.source_wallet_id,
+              amount: values.amount,
+              allocation_date: this.toAllocationDate(values.allocation_date),
+              note: values.note,
+            },
+          }),
+        );
 
-        await this.createTransfers(tx, userId, allocation.id, values);
+        await this.createTransfers(tx, userId, allocation.id, values, timing);
 
         return this.toResponse(
-          await this.findAllocationRecord(tx, userId, allocation.id),
+          await measure(timing, 'response_read', () =>
+            this.findAllocationRecord(tx, userId, allocation.id),
+          ),
         );
       },
+      timing,
     );
   }
 
@@ -201,8 +232,9 @@ export class AllocationService {
     userId: string,
     allocationId: string,
     values: AllocationValues,
+    timing?: CreateTiming,
   ) {
-    for (const destination of values.destinations) {
+    for (const [index, destination] of values.destinations.entries()) {
       const transferValues: TransferValues = {
         from_wallet_id: values.source_wallet_id,
         to_wallet_id: destination.wallet_id,
@@ -211,12 +243,15 @@ export class AllocationService {
         note: values.note,
       };
 
-      await this.transferService.createInTransaction(
-        tx,
-        userId,
-        transferValues,
-        allocationId,
-      );
+      const create = () =>
+        this.transferService.createInTransaction(
+          tx,
+          userId,
+          transferValues,
+          allocationId,
+        );
+      if (timing) await measure(timing, `transfer_${index + 1}`, create);
+      else await create();
     }
   }
 
@@ -239,24 +274,36 @@ export class AllocationService {
     operation: 'create' | 'update' | 'delete',
     destinationCount: number | undefined,
     callback: (tx: PrismaTransaction) => Promise<T>,
+    timing?: CreateTiming,
   ): Promise<T> {
     const start = performance.now();
     let callbackStart: number | undefined;
     let callbackEnd: number | undefined;
     let errorCode: string | undefined;
     let outcome = 'success';
+    let callbackSucceeded = false;
 
     try {
       return await this.prisma.$transaction(async (tx) => {
         callbackStart = performance.now();
         try {
-          return await callback(tx);
+          const result = await callback(tx);
+          callbackSucceeded = true;
+          return result;
         } finally {
           callbackEnd = performance.now();
         }
       });
     } catch (error: unknown) {
       outcome = 'error';
+      if (timing && !timing.failedStage) {
+        timing.failedStage =
+          callbackStart === undefined
+            ? 'before_callback'
+            : callbackSucceeded
+              ? 'after_callback'
+              : 'callback_other';
+      }
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         errorCode = error.code;
       }
@@ -279,6 +326,9 @@ export class AllocationService {
               ? undefined
               : Math.round(callbackEnd - callbackStart),
           errorCode,
+          ...(timing
+            ? { stages: timing.stages, failedStage: timing.failedStage }
+            : {}),
         }),
       );
     }
