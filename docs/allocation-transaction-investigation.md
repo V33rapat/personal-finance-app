@@ -1,5 +1,28 @@
 # Allocation transaction investigation
 
+## Background Allocation staging checklist
+
+Apply the two additive Allocation Job migrations to the staging database,
+then generate the Prisma client and build the Backend. Run the Web Backend
+and a separate always-on process from the same artifact with
+`pnpm run start:allocation-worker` (from `apps/backend`); both point to
+the same staging database. The worker needs no HTTP port. Keep
+`ALLOCATION_JOBS_ENABLED` unset until the Worker is verified, then set it
+to `true` on the Web Backend and build the Frontend with
+`NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED=true`.
+
+Verify that jobs advance while the browser is closed, reappear when the page
+reopens, and resume safely after a worker restart. Test insufficient balance,
+both cancellation buttons, and a negative destination balance on full
+reversal using synthetic wallets. The normal debit check still applies to
+forward transfers; the negative-balance exception is restricted to a job
+reversal. A reversal failure never requeues forward work.
+
+To stop accepting new jobs, disable the Backend flag first. Keep the
+Worker running to process already accepted jobs and pending reversals;
+the status and command endpoints remain available. Do not roll back
+the migrations or deploy a pre-job backend while any jobs are active.
+
 ## Status
 
 Production reported Prisma P2028 during allocation. The cause has not been
