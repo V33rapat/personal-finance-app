@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/providers/ToastProvider";
 import { TH_TEXT } from "@/constants/th";
@@ -107,6 +107,8 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pendingJob = useRef<{ payload: string; key: string } | null>(null);
+  const [jobRevision, setJobRevision] = useState(0);
 
   const loadAllocations = useCallback(async () => {
     setIsLoading(true);
@@ -149,6 +151,22 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       setError(null);
 
       try {
+        if (process.env.NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED === "true") {
+          const payload = JSON.stringify(toPayload(values));
+          if (pendingJob.current?.payload !== payload) {
+            pendingJob.current = { payload, key: crypto.randomUUID() };
+          }
+          const response = await fetch("/api/allocation-jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Idempotency-Key": pendingJob.current.key },
+            body: payload,
+          });
+          await readApiResponse<{ jobId: string }>(response, router);
+          pendingJob.current = null;
+          setJobRevision((current) => current + 1);
+          showToast({ title: "เริ่มงานแบ่งเงินแล้ว" });
+          return true;
+        }
         const response = await fetch("/api/allocation", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -270,6 +288,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
     error,
     loadAllocations,
     createAllocation,
+    jobRevision,
     updateAllocation,
     deleteAllocation,
     reload: loadAllocations,

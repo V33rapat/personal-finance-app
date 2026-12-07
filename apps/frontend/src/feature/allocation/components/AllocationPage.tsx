@@ -13,6 +13,7 @@ import { getAllocationDuplicateValues, getAllocationFormValues } from "../lib/al
 import AllocationForm from "./AllocationForm";
 import AllocationEditorModal from "./AllocationEditorModal";
 import AllocationHistory from "./AllocationHistory";
+import AllocationJobs from "./AllocationJobs";
 
 function AllocationSkeleton() {
   return (
@@ -47,6 +48,7 @@ export default function AllocationPage() {
     isSaving,
     error: allocationError,
     createAllocation,
+    jobRevision,
     updateAllocation,
     deleteAllocation,
   } = useAllocation({ wallets, onChanged: reloadWallets });
@@ -214,6 +216,10 @@ export default function AllocationPage() {
             onDelete={setDeletingAllocation}
           />
         </>
+      )}
+
+      {process.env.NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED === "true" && (
+        <AllocationJobs revision={jobRevision} onBalanceChanged={reloadWallets} />
       )}
 
       {activeEditor && initialValues && (
