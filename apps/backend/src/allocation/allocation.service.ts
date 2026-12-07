@@ -351,7 +351,7 @@ export class AllocationService {
     return allocation;
   }
 
-  private async assertEligibleWallets(
+  async assertEligibleWallets(
     tx: PrismaTransaction,
     userId: string,
     walletIds: string[],
@@ -387,7 +387,7 @@ export class AllocationService {
     }
   }
 
-  private toCreateValues(dto: CreateAllocationDto): AllocationValues {
+  toCreateValues(dto: CreateAllocationDto): AllocationValues {
     return this.validateValues({
       source_wallet_id: dto.source_wallet_id,
       amount: new Prisma.Decimal(dto.amount),

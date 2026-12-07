@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { AllocationService } from '../src/allocation/allocation.service';
+import { AllocationJobService } from '../src/allocation/job/allocation-job.service';
+import { claimAllocationJob } from '../src/allocation/job/allocation-job-lease';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { TransferService } from '../src/transfer/transfer.service';
 import { WalletService } from '../src/wallet/wallet.service';
@@ -105,6 +107,10 @@ integration('allocation integration (dedicated local database)', () => {
       select: { id: true },
     });
     const ids = wallets.map((wallet) => wallet.id);
+    await prisma.allocation_job_destinations.deleteMany({
+      where: { job: { user_id: userId } },
+    });
+    await prisma.allocation_jobs.deleteMany({ where: { user_id: userId } });
     await prisma.transfers.deleteMany({
       where: { from_wallet_id: { in: ids } },
     });
@@ -199,6 +205,162 @@ integration('allocation integration (dedicated local database)', () => {
         .map((wallet_id) => ({ wallet_id, amount })),
     };
   }
+
+  it('stops midway and resumes once without duplicating committed transfers', async () => {
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const key = randomUUID();
+    const dto = values(3, 40);
+    const { jobId } = await jobs.start(userId, key, dto);
+    expect(await jobs.start(userId, key, dto)).toEqual({ jobId });
+    await expect(jobs.start(userId, key, values(2))).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await jobs.processNext();
+    await jobs.processNext();
+    await jobs.processNext();
+    expect((await jobs.get(userId, jobId)).state).toBe('failed');
+    expect(
+      (await jobs.get(userId, jobId)).destinations.map((item) => item.state),
+    ).toEqual(['completed', 'completed', 'pending']);
+    await prisma.wallets.update({
+      where: { id: sourceId },
+      data: { balance: { increment: 20 } },
+    });
+    await Promise.all([
+      jobs.command(userId, jobId, 'resume'),
+      jobs.command(userId, jobId, 'resume'),
+    ]);
+    await jobs.processNext();
+    expect((await jobs.get(userId, jobId)).state).toBe('completed');
+    expect(
+      await prisma.transfers.count({ where: { from_wallet_id: sourceId } }),
+    ).toBe(3);
+  });
+
+  it('recovers an expired lease and reverses completed items even when the destination is short', async () => {
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const { jobId } = await jobs.start(userId, randomUUID(), values(2));
+    expect((await claimAllocationJob(prisma))?.id).toBe(jobId);
+    expect(await claimAllocationJob(prisma)).toBeNull();
+    await prisma.allocation_jobs.update({
+      where: { id: jobId },
+      data: { lease_expires_at: new Date(0) },
+    });
+    await jobs.processNext();
+    const item = await prisma.allocation_job_destinations.findFirstOrThrow({
+      where: { job_id: jobId, position: 1 },
+    });
+    await expect(
+      transfer.delete(userId, item.transfer_id!),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(
+      (await jobs.command(userId, jobId, 'cancel_remaining')).destinations.map(
+        (row) => row.state,
+      ),
+    ).toEqual(['completed', 'cancelled']);
+    await prisma.wallets.update({
+      where: { id: destinations[0] },
+      data: { balance: 0 },
+    });
+    expect((await jobs.command(userId, jobId, 'reverse_all')).state).toBe(
+      'reversing',
+    );
+    await jobs.processNext();
+    expect((await jobs.command(userId, jobId, 'reverse_all')).state).toBe(
+      'reversed',
+    );
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.toString(),
+    ).toBe('100');
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({
+          where: { id: destinations[0] },
+        })
+      ).balance.toString(),
+    ).toBe('-10');
+    await expectNoActivePairedTransactions();
+  });
+
+  it('blocks wallet deletion during work and stops after the in-flight destination commits', async () => {
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const wallets = new WalletService(prisma as PrismaService);
+    const { jobId } = await jobs.start(userId, randomUUID(), values(2));
+    await expect(jobs.get(randomUUID(), jobId)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(
+      wallets.delete(userId, destinations[1]),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    const results = await race(
+      () => jobs.processNext(),
+      () => jobs.command(userId, jobId, 'cancel_remaining'),
+      (params) => params.model === 'transfers' && params.action === 'create',
+    );
+    expect(results.map((result) => result.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
+    const stopped = await jobs.get(userId, jobId);
+    expect(stopped.state).toBe('cancelled_remaining');
+    expect(stopped.destinations.map((item) => item.state)).toEqual([
+      'completed',
+      'cancelled',
+    ]);
+    expect(await jobs.processNext()).toBe(false);
+    expect(
+      await prisma.transfers.count({
+        where: { from_wallet_id: sourceId, deleted_at: null },
+      }),
+    ).toBe(1);
+  });
+
+  it('reverses no wallets if a destination was deleted after the job completed', async () => {
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const { jobId } = await jobs.start(userId, randomUUID(), values(2));
+    await jobs.processNext();
+    await jobs.processNext();
+    expect((await jobs.get(userId, jobId)).state).toBe('completed');
+    await new WalletService(prisma as PrismaService).delete(
+      userId,
+      destinations[1],
+    );
+    await jobs.command(userId, jobId, 'reverse_all');
+    await jobs.processNext();
+    expect(await jobs.get(userId, jobId)).toMatchObject({
+      state: 'reversal_failed',
+      failureCode: 'wallet_unavailable',
+    });
+    const balances = await prisma.wallets.findMany({
+      where: { id: { in: [sourceId, destinations[0]] } },
+    });
+    expect(
+      balances.find((wallet) => wallet.id === sourceId)?.balance.toString(),
+    ).toBe('80');
+    expect(
+      balances
+        .find((wallet) => wallet.id === destinations[0])
+        ?.balance.toString(),
+    ).toBe('10');
+  });
 
   async function seedSourceLedger(walletId = sourceId) {
     await prisma.transactions.create({
