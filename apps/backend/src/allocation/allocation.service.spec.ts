@@ -114,6 +114,7 @@ describe('AllocationService', () => {
   });
 
   it('creates one transfer per destination in the same transaction', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
     const record = createAllocationRecord();
     prisma.wallets.findMany.mockResolvedValue([
       { id: 'wallet-source' },
@@ -136,6 +137,20 @@ describe('AllocationService', () => {
     });
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    const entry = JSON.parse(log.mock.calls[0][0] as string) as {
+      stages: Array<{ name: string }>;
+      failedStage?: string;
+    };
+    expect(entry.stages.map((stage) => stage.name)).toEqual([
+      'wallet_lock',
+      'wallet_eligibility',
+      'allocation_insert',
+      'transfer_1',
+      'transfer_2',
+      'response_read',
+    ]);
+    expect(entry.failedStage).toBeUndefined();
+    log.mockRestore();
     expect(transferService.createInTransaction).toHaveBeenCalledTimes(2);
     expect(transferService.createInTransaction).toHaveBeenNthCalledWith(
       1,
@@ -157,6 +172,80 @@ describe('AllocationService', () => {
         { wallet_id: 'wallet-investment', amount: '400' },
       ],
     });
+  });
+
+  it('records the failing transfer stage and propagates the original error', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    prisma.wallets.findMany.mockResolvedValue([
+      { id: 'source' },
+      { id: 'one' },
+      { id: 'two' },
+    ]);
+    prisma.wallets.findFirst.mockResolvedValue(null);
+    prisma.money_allocations.create.mockResolvedValue({ id: 'allocation' });
+    const error = new Prisma.PrismaClientKnownRequestError('private details', {
+      code: 'P2028',
+      clientVersion: '5.22.0',
+    });
+    transferService.createInTransaction
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(error);
+    await expect(
+      service.create('user-1', {
+        source_wallet_id: 'source',
+        amount: 20,
+        allocation_date: '2026-07-20',
+        destinations: [
+          { wallet_id: 'one', amount: 10 },
+          { wallet_id: 'two', amount: 10 },
+        ],
+      }),
+    ).rejects.toBe(error);
+    const entry = JSON.parse(log.mock.calls[0][0] as string) as {
+      stages: Array<{ name: string }>;
+      failedStage: string;
+      errorCode: string;
+    };
+    expect(entry.failedStage).toBe('transfer_2');
+    expect(entry.errorCode).toBe('P2028');
+    expect(entry.stages.map((stage) => stage.name)).toEqual([
+      'wallet_lock',
+      'wallet_eligibility',
+      'allocation_insert',
+      'transfer_1',
+      'transfer_2',
+    ]);
+    expect(JSON.stringify(entry)).not.toContain('private details');
+    log.mockRestore();
+  });
+
+  it('classifies failure after a successful callback separately', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    const record = createAllocationRecord();
+    prisma.wallets.findMany.mockResolvedValue([
+      { id: 'wallet-source' },
+      { id: 'wallet-saving' },
+    ]);
+    prisma.wallets.findFirst.mockResolvedValue(null);
+    prisma.money_allocations.create.mockResolvedValue({ id: record.id });
+    prisma.money_allocations.findFirst.mockResolvedValue(record);
+    const error = new Error('commit failed');
+    prisma.$transaction.mockImplementationOnce(async (callback) => {
+      await callback(prisma as unknown as PrismaTransaction);
+      throw error;
+    });
+    await expect(
+      service.create('user-1', {
+        source_wallet_id: 'wallet-source',
+        amount: 10,
+        allocation_date: '2026-07-20',
+        destinations: [{ wallet_id: 'wallet-saving', amount: 10 }],
+      }),
+    ).rejects.toBe(error);
+    expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
+      failedStage: 'after_callback',
+    });
+    log.mockRestore();
   });
 
   it('rejects allocations whose destination amounts do not match the total', async () => {
