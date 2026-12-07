@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PrismaClient } from '@prisma/client';
 import { AllocationService } from '../src/allocation/allocation.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -11,6 +12,12 @@ interface Sample {
   queryDurationMs: number;
   statements: number;
   categories: Record<Category, number>;
+  operations: number;
+  transfers: Array<{
+    ms: number;
+    queries: Record<string, { count: number; ms: number }>;
+  }>;
+  plans?: Record<string, number>;
 }
 
 function categoryOf(query: string): Category {
@@ -49,18 +56,69 @@ async function main() {
     log: [{ emit: 'event', level: 'query' }],
   });
   let active: Sample | undefined;
+  let currentTransfer: Sample['transfers'][number] | undefined;
+  const delayMs = process.env.ALLOCATION_BENCHMARK_DELAY === '30' ? 30 : 0;
+  const omitTransferIncludes =
+    process.env.ALLOCATION_BENCHMARK_OMIT_INCLUDES === '1';
+  prisma.$use(async (params, next) => {
+    if (active) {
+      active.operations++;
+      if (delayMs) await delay(delayMs);
+    }
+    if (
+      omitTransferIncludes &&
+      currentTransfer &&
+      params.model === 'transfers' &&
+      params.action === 'create'
+    ) {
+      // Allocation ignores the intermediate transfer response.
+      delete (params.args as { include?: unknown }).include;
+    }
+    return next(params) as Promise<unknown>;
+  });
   prisma.$on('query', (event) => {
     if (!active) return;
     active.statements++;
     active.queryDurationMs += event.duration;
     active.categories[categoryOf(event.query)]++;
+    if (currentTransfer) {
+      const table =
+        event.query.match(
+          /(?:FROM|UPDATE|INTO)\s+"public"\."(wallets|transactions|transfers)"/i,
+        )?.[1] ?? 'other';
+      const key = `${categoryOf(event.query)}_${table}`;
+      const group = (currentTransfer.queries[key] ??= { count: 0, ms: 0 });
+      group.count++;
+      group.ms += event.duration;
+    }
   });
+  const prismaService = prisma as PrismaService;
+  class ProfiledTransferService extends TransferService {
+    override async createInTransaction(
+      ...args: Parameters<TransferService['createInTransaction']>
+    ) {
+      const entry: Sample['transfers'][number] = { ms: 0, queries: {} };
+      const started = performance.now();
+      currentTransfer = entry;
+      try {
+        return await super.createInTransaction(...args);
+      } finally {
+        entry.ms = performance.now() - started;
+        active?.transfers.push(entry);
+        currentTransfer = undefined;
+      }
+    }
+  }
   const service = new AllocationService(
-    prisma as PrismaService,
-    new TransferService(prisma as PrismaService),
+    prismaService,
+    new ProfiledTransferService(prismaService),
   );
 
-  async function run(count: number): Promise<Sample> {
+  async function run(
+    count: number,
+    parented: boolean,
+    explain: boolean,
+  ): Promise<Sample> {
     let userId: string | undefined;
     try {
       const user = await prisma.users.create({
@@ -71,13 +129,27 @@ async function main() {
         },
       });
       userId = user.id;
+      const parent = parented
+        ? await prisma.wallets.create({
+            data: { user_id: user.id, name: 'Parent', balance: 100 },
+          })
+        : undefined;
       const source = await prisma.wallets.create({
-        data: { user_id: user.id, name: 'Source', balance: 100 },
+        data: {
+          user_id: user.id,
+          name: 'Source',
+          balance: 100,
+          parent_wallet_id: parent?.id,
+        },
       });
       const destinations: string[] = [];
       for (let i = 0; i < count; i++) {
         const wallet = await prisma.wallets.create({
-          data: { user_id: user.id, name: `Destination ${i}` },
+          data: {
+            user_id: user.id,
+            name: `Destination ${i}`,
+            parent_wallet_id: parent?.id,
+          },
         });
         destinations.push(wallet.id);
       }
@@ -85,6 +157,8 @@ async function main() {
         totalMs: 0,
         queryDurationMs: 0,
         statements: 0,
+        operations: 0,
+        transfers: [],
         categories: {
           SELECT: 0,
           INSERT: 0,
@@ -124,7 +198,13 @@ async function main() {
         where: { wallet_id: { in: walletIds }, deleted_at: null },
       });
       if (
+        sample.transfers.length !== count ||
+        (parent &&
+          wallets
+            .find((wallet) => wallet.id === parent.id)
+            ?.balance.toString() !== '100') ||
         allocationCount !== 1 ||
+        result.destinations.length !== count ||
         transferCount !== count ||
         transactionCount !== 2 * count ||
         wallets
@@ -137,6 +217,29 @@ async function main() {
         )
       ) {
         throw new Error('Benchmark integrity check failed');
+      }
+      if (explain) {
+        type Explain = Array<{
+          'QUERY PLAN': Array<{ 'Execution Time': number }>;
+        }>;
+        const eligibility = await prisma.$queryRaw<Explain>`
+          EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+          SELECT id, name FROM wallets w WHERE w.id IN (${source.id}::uuid, ${destinations[0]}::uuid)
+            AND w.user_id = ${user.id}::uuid AND w.deleted_at IS NULL AND w.is_active
+            AND NOT EXISTS (SELECT 1 FROM wallets child WHERE child.parent_wallet_id = w.id
+              AND child.deleted_at IS NULL AND child.is_active)
+        `;
+        const response = await prisma.$queryRaw<Explain>`
+          EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+          SELECT id, to_wallet_id, amount FROM transfers
+          WHERE allocation_id = ${result.id}::uuid AND deleted_at IS NULL ORDER BY created_at
+        `;
+        sample.plans = {
+          representativeWalletLookupMs:
+            eligibility[0]['QUERY PLAN'][0]['Execution Time'],
+          representativeTransferReadMs:
+            response[0]['QUERY PLAN'][0]['Execution Time'],
+        };
       }
       return sample;
     } finally {
@@ -164,25 +267,49 @@ async function main() {
 
   try {
     await prisma.$connect();
-    for (const destinations of [1, 4, 10]) {
-      const samples: Sample[] = [];
-      for (let iteration = 0; iteration < 12; iteration++) {
-        const sample = await run(destinations);
-        if (iteration >= 2) samples.push(sample);
+    for (const parented of [false, true]) {
+      for (const destinations of [1, 2, 4, 10]) {
+        const samples: Sample[] = [];
+        for (let iteration = 0; iteration < 12; iteration++) {
+          const sample = await run(
+            destinations,
+            parented,
+            delayMs === 0 && destinations === 4 && iteration >= 2,
+          );
+          if (iteration >= 2) samples.push(sample);
+        }
+        console.log(
+          JSON.stringify({
+            destinations,
+            parented,
+            artificialDelayPerOperationMs: delayMs,
+            omitTransferIncludes,
+            warmup: 2,
+            measured: samples.length,
+            statements: summary(samples.map((sample) => sample.statements)),
+            prismaOperations: summary(
+              samples.map((sample) => sample.operations),
+            ),
+            categories: samples[0].categories,
+            transferMs: summary(
+              samples.flatMap((sample) =>
+                sample.transfers.map((transfer) => transfer.ms),
+              ),
+            ),
+            transferQueries: samples[0].transfers[0].queries,
+            postgresExecutionMs: Object.fromEntries(
+              Object.keys(samples[0].plans ?? {}).map((key) => [
+                key,
+                summary(samples.map((sample) => sample.plans![key])),
+              ]),
+            ),
+            totalMs: summary(samples.map((sample) => sample.totalMs)),
+            queryDurationMs: summary(
+              samples.map((sample) => sample.queryDurationMs),
+            ),
+          }),
+        );
       }
-      console.log(
-        JSON.stringify({
-          destinations,
-          warmup: 2,
-          measured: samples.length,
-          statementCounts: samples.map((sample) => sample.statements),
-          categories: samples.map((sample) => sample.categories),
-          totalMs: summary(samples.map((sample) => sample.totalMs)),
-          queryDurationMs: summary(
-            samples.map((sample) => sample.queryDurationMs),
-          ),
-        }),
-      );
     }
   } finally {
     await prisma.$disconnect();
