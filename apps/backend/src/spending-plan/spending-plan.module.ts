@@ -1,13 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaModule } from '../prisma/prisma.module';
 import { SpendingPlanController } from './spending-plan.controller';
 import { SpendingPlanService } from './spending-plan.service';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, PrismaModule],
   controllers: [SpendingPlanController],
-  providers: [SpendingPlanService, PrismaService],
+  providers: [SpendingPlanService],
   exports: [SpendingPlanService],
 })
 export class SpendingPlanModule {}

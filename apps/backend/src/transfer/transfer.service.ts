@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTransferDto } from './dto/create-transfer.dto';
 import { UpdateTransferDto } from './dto/update-transfer.dto';
+import { lockWalletsForBalanceWrite } from '../wallet/wallet-write-lock';
 import {
   applyParentWalletBalanceDelta,
   applyWalletBalanceDelta,
@@ -45,11 +46,17 @@ export class TransferService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(userId: string, dto: CreateTransferDto) {
-    return this.prisma.$transaction((tx) =>
-      this.createInTransaction(tx, userId, this.toCreateValues(dto)),
-    );
+    const values = this.toCreateValues(dto);
+    return this.prisma.$transaction(async (tx) => {
+      await lockWalletsForBalanceWrite(tx, userId, [
+        values.from_wallet_id,
+        values.to_wallet_id,
+      ]);
+      return this.createInTransaction(tx, userId, values);
+    });
   }
 
+  // The transaction owner locks the complete wallet set before calling this helper.
   async createInTransaction(
     tx: PrismaTransaction,
     userId: string,
@@ -131,11 +138,9 @@ export class TransferService {
   }
 
   async update(userId: string, id: string, dto: UpdateTransferDto) {
-    const existing = await this.findOne(userId, id);
-    this.assertStandaloneTransfer(existing.allocation_id);
-    const values = this.toUpdateValues(existing, dto);
-
     return this.prisma.$transaction(async (tx) => {
+      const existing = await this.lockStandaloneTransfer(tx, userId, id);
+      const values = this.toUpdateValues(existing, dto);
       const transferDate = this.toTransferDate(values.transfer_date);
       const affectsBalance = this.hasBalanceAffectingChanges(existing, values);
 
@@ -146,6 +151,12 @@ export class TransferService {
       }
 
       if (affectsBalance) {
+        await lockWalletsForBalanceWrite(tx, userId, [
+          existing.from_wallet_id,
+          existing.to_wallet_id,
+          values.from_wallet_id,
+          values.to_wallet_id,
+        ]);
         const { fromWallet, toWallet } = await this.getTransferWallets(
           tx,
           userId,
@@ -215,12 +226,38 @@ export class TransferService {
   }
 
   async delete(userId: string, id: string) {
-    const existing = await this.findOne(userId, id);
-    this.assertStandaloneTransfer(existing.allocation_id);
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await this.lockStandaloneTransfer(tx, userId, id);
+      await lockWalletsForBalanceWrite(tx, userId, [
+        existing.from_wallet_id,
+        existing.to_wallet_id,
+      ]);
+      return this.reverseAndSoftDeleteInTransaction(tx, userId, existing);
+    });
+  }
 
-    return this.prisma.$transaction((tx) =>
-      this.reverseAndSoftDeleteInTransaction(tx, userId, existing),
-    );
+  private async lockStandaloneTransfer(
+    tx: PrismaTransaction,
+    userId: string,
+    id: string,
+  ) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT t.id FROM transfers t
+      JOIN wallets source ON source.id = t.from_wallet_id
+      JOIN wallets destination ON destination.id = t.to_wallet_id
+      WHERE t.id = ${id}::uuid AND t.deleted_at IS NULL
+        AND source.user_id = ${userId}::uuid AND source.deleted_at IS NULL
+        AND destination.user_id = ${userId}::uuid AND destination.deleted_at IS NULL
+      FOR UPDATE OF t
+    `;
+    if (rows.length === 0) throw new NotFoundException('Transfer not found');
+    const existing = await tx.transfers.findFirst({
+      where: { id, ...this.getUserTransferWhere(userId) },
+      include: transferInclude,
+    });
+    if (!existing) throw new NotFoundException('Transfer not found');
+    this.assertStandaloneTransfer(existing.allocation_id);
+    return existing;
   }
 
   async updateMetadataInTransaction(

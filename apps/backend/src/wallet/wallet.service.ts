@@ -7,7 +7,6 @@ import { Prisma, type wallets } from '@prisma/client';
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { UpdateWalletDto } from './dto/update-wallet.dto';
 import { PrismaService } from '../prisma/prisma.service';
-import { syncWalletBalances } from './wallet-balance.util';
 
 type WalletTreeNode = wallets & {
   children: WalletTreeNode[];
@@ -55,8 +54,6 @@ export class WalletService {
   }
 
   async findAll(userId: string) {
-    await syncWalletBalances(this.prisma, userId);
-
     const wallets = await this.prisma.wallets.findMany({
       where: {
         user_id: userId,

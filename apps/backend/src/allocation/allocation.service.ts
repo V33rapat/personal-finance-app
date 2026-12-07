@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { lockWalletsForBalanceWrite } from '../wallet/wallet-write-lock';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   PrismaTransaction,
@@ -48,6 +50,7 @@ interface AllocationValues {
 
 @Injectable()
 export class AllocationService {
+  private readonly logger = new Logger(AllocationService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly transferService: TransferService,
@@ -56,28 +59,34 @@ export class AllocationService {
   async create(userId: string, dto: CreateAllocationDto) {
     const values = this.toCreateValues(dto);
 
-    return this.prisma.$transaction(async (tx) => {
-      await this.assertEligibleWallets(tx, userId, [
-        values.source_wallet_id,
-        ...values.destinations.map((destination) => destination.wallet_id),
-      ]);
+    return this.runTransaction(
+      'create',
+      values.destinations.length,
+      async (tx) => {
+        const walletIds = [
+          values.source_wallet_id,
+          ...values.destinations.map((destination) => destination.wallet_id),
+        ];
+        await lockWalletsForBalanceWrite(tx, userId, walletIds);
+        await this.assertEligibleWallets(tx, userId, walletIds);
 
-      const allocation = await tx.money_allocations.create({
-        data: {
-          user_id: userId,
-          source_wallet_id: values.source_wallet_id,
-          amount: values.amount,
-          allocation_date: this.toAllocationDate(values.allocation_date),
-          note: values.note,
-        },
-      });
+        const allocation = await tx.money_allocations.create({
+          data: {
+            user_id: userId,
+            source_wallet_id: values.source_wallet_id,
+            amount: values.amount,
+            allocation_date: this.toAllocationDate(values.allocation_date),
+            note: values.note,
+          },
+        });
 
-      await this.createTransfers(tx, userId, allocation.id, values);
+        await this.createTransfers(tx, userId, allocation.id, values);
 
-      return this.toResponse(
-        await this.findAllocationRecord(tx, userId, allocation.id),
-      );
-    });
+        return this.toResponse(
+          await this.findAllocationRecord(tx, userId, allocation.id),
+        );
+      },
+    );
   }
 
   async findAll(userId: string) {
@@ -97,17 +106,26 @@ export class AllocationService {
   }
 
   async update(userId: string, id: string, dto: UpdateAllocationDto) {
-    return this.prisma.$transaction(async (tx) => {
+    return this.runTransaction('update', undefined, async (tx) => {
+      await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
       const values = this.toUpdateValues(existing, dto);
       const affectsBalance = this.hasBalanceAffectingChanges(existing, values);
       const updatedAt = new Date();
 
       if (affectsBalance) {
-        await this.assertEligibleWallets(tx, userId, [
+        const walletIds = [
           values.source_wallet_id,
           ...values.destinations.map((destination) => destination.wallet_id),
+        ];
+        await lockWalletsForBalanceWrite(tx, userId, [
+          ...walletIds,
+          ...existing.transfers.flatMap((transfer) => [
+            transfer.from_wallet_id,
+            transfer.to_wallet_id,
+          ]),
         ]);
+        await this.assertEligibleWallets(tx, userId, walletIds);
 
         for (const transfer of existing.transfers) {
           await this.transferService.reverseAndSoftDeleteInTransaction(
@@ -147,8 +165,17 @@ export class AllocationService {
   }
 
   async delete(userId: string, id: string) {
-    return this.prisma.$transaction(async (tx) => {
+    return this.runTransaction('delete', undefined, async (tx) => {
+      await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      await lockWalletsForBalanceWrite(
+        tx,
+        userId,
+        existing.transfers.flatMap((transfer) => [
+          transfer.from_wallet_id,
+          transfer.to_wallet_id,
+        ]),
+      );
       const deletedAt = new Date();
 
       for (const transfer of existing.transfers) {
@@ -189,6 +216,70 @@ export class AllocationService {
         userId,
         transferValues,
         allocationId,
+      );
+    }
+  }
+
+  private async lockAllocation(
+    tx: PrismaTransaction,
+    userId: string,
+    id: string,
+  ) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM money_allocations
+      WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL
+      FOR UPDATE
+    `;
+    if (rows.length === 0) {
+      throw new NotFoundException('Money allocation not found');
+    }
+  }
+
+  private async runTransaction<T>(
+    operation: 'create' | 'update' | 'delete',
+    destinationCount: number | undefined,
+    callback: (tx: PrismaTransaction) => Promise<T>,
+  ): Promise<T> {
+    const start = performance.now();
+    let callbackStart: number | undefined;
+    let callbackEnd: number | undefined;
+    let errorCode: string | undefined;
+    let outcome = 'success';
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        callbackStart = performance.now();
+        try {
+          return await callback(tx);
+        } finally {
+          callbackEnd = performance.now();
+        }
+      });
+    } catch (error: unknown) {
+      outcome = 'error';
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        errorCode = error.code;
+      }
+      throw error;
+    } finally {
+      const end = performance.now();
+      this.logger.log(
+        JSON.stringify({
+          event: 'allocation_transaction',
+          operation,
+          outcome,
+          destinationCount,
+          totalMs: Math.round(end - start),
+          waitMs:
+            callbackStart === undefined
+              ? undefined
+              : Math.round(callbackStart - start),
+          callbackMs:
+            callbackStart === undefined || callbackEnd === undefined
+              ? undefined
+              : Math.round(callbackEnd - callbackStart),
+          errorCode,
+        }),
       );
     }
   }

@@ -1,5 +1,9 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+
+jest.mock('../wallet/wallet-write-lock', () => ({
+  lockWalletsForBalanceWrite: jest.fn().mockResolvedValue(undefined),
+}));
 import { AllocationService } from './allocation.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -12,6 +16,7 @@ const createdAt = new Date('2026-07-20T00:00:00.000Z');
 type TransactionCallback = (tx: PrismaTransaction) => Promise<unknown>;
 
 type PrismaMock = {
+  $queryRaw: jest.Mock;
   $transaction: jest.MockedFunction<
     (callback: TransactionCallback) => Promise<unknown>
   >;
@@ -81,6 +86,7 @@ describe('AllocationService', () => {
 
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'allocation-1' }]),
       $transaction: jest.fn() as PrismaMock['$transaction'],
       money_allocations: {
         create: jest.fn(),
@@ -164,6 +170,37 @@ describe('AllocationService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('records a failure before the transaction callback without logging its message', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    prisma.$transaction.mockRejectedValueOnce(
+      new Error('sensitive error details'),
+    );
+
+    await expect(
+      service.create('user-1', {
+        source_wallet_id: 'wallet-source',
+        amount: 100,
+        allocation_date: '2026-07-20',
+        destinations: [{ wallet_id: 'wallet-saving', amount: 100 }],
+      }),
+    ).rejects.toThrow('sensitive error details');
+
+    const entry = JSON.parse(log.mock.calls[0][0] as string) as Record<
+      string,
+      unknown
+    >;
+    expect(entry).toMatchObject({
+      event: 'allocation_transaction',
+      operation: 'create',
+      outcome: 'error',
+      destinationCount: 1,
+    });
+    expect(entry).not.toHaveProperty('waitMs');
+    expect(entry).not.toHaveProperty('callbackMs');
+    expect(JSON.stringify(entry)).not.toContain('sensitive');
+    log.mockRestore();
   });
 
   it('rejects a parent wallet that has an active sub-wallet', async () => {
