@@ -8,7 +8,6 @@ import {
   ParseUUIDPipe,
   Post,
   Req,
-  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -28,8 +27,6 @@ export class AllocationJobController {
     @Headers('idempotency-key') key: string | undefined,
     @Body() dto: CreateAllocationDto,
   ) {
-    if (process.env.ALLOCATION_JOBS_ENABLED !== 'true')
-      throw new ServiceUnavailableException('Allocation jobs are disabled');
     return this.jobs.start(req.user.sub, key, dto);
   }
 
