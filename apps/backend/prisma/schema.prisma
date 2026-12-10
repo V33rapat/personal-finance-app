@@ -324,6 +324,9 @@ model money_allocations {
   users                                               users       @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   wallets_money_allocations_source_wallet_idTowallets wallets     @relation("money_allocations_source_wallet_idTowallets", fields: [source_wallet_id], references: [id], onUpdate: NoAction)
   transfers                                           transfers[]
+  job                                                 allocation_jobs?
+
+  @@unique([id, user_id])
 
   @@index([user_id, deleted_at, allocation_date(sort: Desc)], map: "idx_money_allocations_user_date")
   @@index([source_wallet_id], map: "idx_money_allocations_source_wallet")
@@ -415,6 +418,8 @@ model wallets {
 }
 
 model allocation_jobs {
+  allocation_id      String?                      @unique @db.Uuid
+  allocation         money_allocations?           @relation(fields: [allocation_id, user_id], references: [id, user_id], onDelete: Restrict)
   id                 String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   user_id            String                       @db.Uuid
   idempotency_key    String                       @db.VarChar(128)
@@ -436,6 +441,7 @@ model allocation_jobs {
   destinations       allocation_job_destinations[]
 
   @@unique([user_id, idempotency_key])
+  @@unique([allocation_id, user_id])
   @@index([state, lease_expires_at, created_at])
 }
 

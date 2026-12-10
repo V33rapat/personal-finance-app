@@ -13,6 +13,10 @@ import {
 import { AllocationDestinationDto } from './allocation-destination.dto';
 
 export class UpdateAllocationDto {
+  @IsDateString()
+  @IsOptional()
+  expected_updated_at?: string;
+
   @IsString()
   @IsOptional()
   source_wallet_id?: string;

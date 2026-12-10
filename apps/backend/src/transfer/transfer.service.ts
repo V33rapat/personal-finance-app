@@ -62,6 +62,7 @@ export class TransferService {
     userId: string,
     values: TransferValues,
     allocationId?: string,
+    balanceMode: 'apply' | 'already_applied' = 'apply',
   ) {
     const normalizedValues = this.validateTransferValues(values);
     const { fromWallet, toWallet } = await this.getTransferWallets(
@@ -72,7 +73,8 @@ export class TransferService {
     );
     const transferDate = this.toTransferDate(normalizedValues.transfer_date);
 
-    await this.applyTransferBalance(tx, userId, normalizedValues);
+    if (balanceMode === 'apply')
+      await this.applyTransferBalance(tx, userId, normalizedValues);
 
     const fromTransaction = await tx.transactions.create({
       data: {

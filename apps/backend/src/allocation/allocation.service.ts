@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -17,6 +18,7 @@ import { CreateAllocationDto } from './dto/create-allocation.dto';
 import { UpdateAllocationDto } from './dto/update-allocation.dto';
 
 const allocationInclude = {
+  job: { select: { id: true, state: true, amount: true } },
   wallets_money_allocations_source_wallet_idTowallets: {
     select: { id: true, name: true },
   },
@@ -122,7 +124,14 @@ export class AllocationService {
 
   async findAll(userId: string) {
     const allocations = await this.prisma.money_allocations.findMany({
-      where: { user_id: userId, deleted_at: null },
+      where: {
+        user_id: userId,
+        deleted_at: null,
+        NOT: {
+          job: { is: { state: 'cancelled_remaining' } },
+          transfers: { none: { deleted_at: null } },
+        },
+      },
       include: allocationInclude,
       orderBy: { allocation_date: 'desc' },
     });
@@ -138,8 +147,16 @@ export class AllocationService {
 
   async update(userId: string, id: string, dto: UpdateAllocationDto) {
     return this.runTransaction('update', undefined, async (tx) => {
+      await this.lockHistoryJob(tx, userId, id);
       await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      if (
+        existing.job &&
+        (!['completed', 'cancelled_remaining'].includes(existing.job.state) ||
+          !existing.transfers.length ||
+          dto.expected_updated_at !== existing.updated_at.toISOString())
+      )
+        throw new ConflictException('Allocation changed or cannot be edited');
       const values = this.toUpdateValues(existing, dto);
       const affectsBalance = this.hasBalanceAffectingChanges(existing, values);
       const updatedAt = new Date();
@@ -158,16 +175,26 @@ export class AllocationService {
         ]);
         await this.assertEligibleWallets(tx, userId, walletIds);
 
-        for (const transfer of existing.transfers) {
-          await this.transferService.reverseAndSoftDeleteInTransaction(
+        if (existing.job) {
+          await this.replaceJobTransfers(
             tx,
             userId,
-            transfer,
+            existing,
+            values,
             updatedAt,
           );
-        }
+        } else {
+          for (const transfer of existing.transfers) {
+            await this.transferService.reverseAndSoftDeleteInTransaction(
+              tx,
+              userId,
+              transfer,
+              updatedAt,
+            );
+          }
 
-        await this.createTransfers(tx, userId, id, values);
+          await this.createTransfers(tx, userId, id, values);
+        }
       } else {
         for (const transfer of existing.transfers) {
           await this.transferService.updateMetadataInTransaction(
@@ -190,6 +217,12 @@ export class AllocationService {
           updated_at: updatedAt,
         },
       });
+      if (existing.job) {
+        await tx.allocation_jobs.update({
+          where: { id: existing.job.id },
+          data: { state: 'completed' },
+        });
+      }
 
       return this.toResponse(await this.findAllocationRecord(tx, userId, id));
     });
@@ -197,8 +230,11 @@ export class AllocationService {
 
   async delete(userId: string, id: string) {
     return this.runTransaction('delete', undefined, async (tx) => {
+      await this.lockHistoryJob(tx, userId, id);
       await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      if (existing.job)
+        throw new ConflictException('Reverse this allocation through its job');
       await lockWalletsForBalanceWrite(
         tx,
         userId,
@@ -225,6 +261,104 @@ export class AllocationService {
 
       return { id };
     });
+  }
+
+  private async lockHistoryJob(
+    tx: PrismaTransaction,
+    userId: string,
+    id: string,
+  ) {
+    const job = await tx.allocation_jobs.findUnique({
+      where: { allocation_id: id },
+      select: { user_id: true },
+    });
+    if (job?.user_id !== userId) return;
+    await tx.$queryRaw`SELECT id FROM allocation_jobs WHERE allocation_id = ${id}::uuid AND user_id = ${userId}::uuid FOR UPDATE`;
+  }
+
+  private async replaceJobTransfers(
+    tx: PrismaTransaction,
+    userId: string,
+    existing: AllocationRecord,
+    values: ReturnType<AllocationService['toUpdateValues']>,
+    now: Date,
+  ) {
+    const ids = [
+      ...new Set([
+        values.source_wallet_id,
+        ...values.destinations.map((d) => d.wallet_id),
+        ...existing.transfers.flatMap((t) => [
+          t.from_wallet_id,
+          t.to_wallet_id,
+        ]),
+      ]),
+    ];
+    const wallets = await tx.wallets.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, parent_wallet_id: true },
+    });
+    const parents = new Map(
+      wallets.map((wallet) => [wallet.id, wallet.parent_wallet_id]),
+    );
+    const deltas = new Map<string, Prisma.Decimal>();
+    const add = (id: string, delta: Prisma.Decimal) => {
+      for (const target of [id, parents.get(id)]) {
+        if (target)
+          deltas.set(
+            target,
+            (deltas.get(target) ?? new Prisma.Decimal(0)).plus(delta),
+          );
+      }
+    };
+    for (const transfer of existing.transfers) {
+      add(transfer.from_wallet_id, transfer.amount);
+      add(transfer.to_wallet_id, transfer.amount.negated());
+    }
+    for (const destination of values.destinations) {
+      add(values.source_wallet_id, destination.amount.negated());
+      add(destination.wallet_id, destination.amount);
+    }
+    const changes = [...deltas].filter(([, amount]) => !amount.isZero());
+    if (changes.length) {
+      const count = await tx.$executeRaw`
+        UPDATE wallets w SET balance = w.balance + d.amount, updated_at = ${now}
+        FROM (VALUES ${Prisma.join(changes.map(([id, amount]) => Prisma.sql`(${id}::uuid, ${amount}::numeric)`))}) AS d(id, amount)
+        WHERE w.id = d.id AND w.user_id = ${userId}::uuid AND w.deleted_at IS NULL
+          AND (d.amount > 0 OR w.balance + d.amount >= 0)
+      `;
+      if (count !== changes.length)
+        throw new BadRequestException(
+          'Wallet balance is insufficient for this edit',
+        );
+    }
+    const ledgerIds = existing.transfers
+      .flatMap((t) => [t.from_transaction_id, t.to_transaction_id])
+      .filter((id): id is string => !!id);
+    const ledger = await tx.transactions.updateMany({
+      where: { id: { in: ledgerIds }, deleted_at: null },
+      data: { deleted_at: now, updated_at: now },
+    });
+    if (ledger.count !== existing.transfers.length * 2)
+      throw new ConflictException('Allocation ledger is unavailable');
+    await tx.transfers.updateMany({
+      where: { id: { in: existing.transfers.map((t) => t.id) } },
+      data: { deleted_at: now, updated_at: now },
+    });
+    for (const d of values.destinations) {
+      await this.transferService.createInTransaction(
+        tx,
+        userId,
+        {
+          from_wallet_id: values.source_wallet_id,
+          to_wallet_id: d.wallet_id,
+          amount: d.amount,
+          transfer_date: values.allocation_date,
+          note: values.note,
+        },
+        existing.id,
+        'already_applied',
+      );
+    }
   }
 
   private async createTransfers(
@@ -528,7 +662,17 @@ export class AllocationService {
       source_wallet_id: allocation.source_wallet_id,
       source_wallet_name:
         allocation.wallets_money_allocations_source_wallet_idTowallets.name,
-      amount: allocation.amount.toString(),
+      amount: allocation.job
+        ? allocation.transfers
+            .reduce(
+              (sum, transfer) => sum.plus(transfer.amount),
+              new Prisma.Decimal(0),
+            )
+            .toString()
+        : allocation.amount.toString(),
+      job_id: allocation.job?.id,
+      job_state: allocation.job?.state,
+      planned_amount: allocation.job?.amount.toString(),
       allocation_date: allocation.allocation_date,
       note: allocation.note,
       created_at: allocation.created_at,
