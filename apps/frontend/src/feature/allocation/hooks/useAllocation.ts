@@ -16,6 +16,9 @@ interface ApiAllocationDestination {
 }
 
 interface ApiAllocation {
+  job_id?: string;
+  job_state?: string;
+  planned_amount?: string;
   id: string;
   source_wallet_id: string;
   source_wallet_name: string;
@@ -41,6 +44,9 @@ export interface AllocationFormValues {
 }
 
 export interface MoneyAllocation {
+  job_id?: string;
+  job_state?: string;
+  planned_amount?: string;
   id: string;
   source_wallet_id: string;
   source_wallet_name: string;
@@ -68,6 +74,9 @@ function getDateOnly(value: string | null | undefined) {
 
 function mapApiAllocation(allocation: ApiAllocation): MoneyAllocation {
   return {
+    job_id: allocation.job_id,
+    job_state: allocation.job_state,
+    planned_amount: allocation.planned_amount,
     id: allocation.id,
     source_wallet_id: allocation.source_wallet_id,
     source_wallet_name: allocation.source_wallet_name,
@@ -110,9 +119,11 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
   const pendingJob = useRef<{ payload: string; key: string } | null>(null);
   const [jobRevision, setJobRevision] = useState(0);
 
-  const loadAllocations = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
+  const loadAllocations = useCallback(async (background = false) => {
+    if (!background) {
+      setIsLoading(true);
+      setError(null);
+    }
 
     try {
       const response = await fetch("/api/allocation");
@@ -122,6 +133,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       setAllocations(nextAllocations);
       return nextAllocations;
     } catch (err) {
+      if (background) return [];
       const message = err instanceof Error ? err.message : TH_TEXT.allocation.loadFailed;
 
       setError(message);
@@ -132,12 +144,12 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       });
       return [];
     } finally {
-      setIsLoading(false);
+      if (!background) setIsLoading(false);
     }
   }, [router, showToast]);
 
   const createAllocation = useCallback(
-    async (values: AllocationFormValues, successTitle?: string) => {
+    async (values: AllocationFormValues, onJobCreated?: (id: string) => void) => {
       const validationError = getAllocationValidationError(values, wallets);
 
       if (validationError || isSaving) {
@@ -151,7 +163,6 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       setError(null);
 
       try {
-        if (process.env.NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED === "true") {
           const payload = JSON.stringify(toPayload(values));
           if (pendingJob.current?.payload !== payload) {
             pendingJob.current = { payload, key: crypto.randomUUID() };
@@ -161,43 +172,25 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
             headers: { "Content-Type": "application/json", "Idempotency-Key": pendingJob.current.key },
             body: payload,
           });
-          await readApiResponse<{ jobId: string }>(response, router);
+          const job = await readApiResponse<{ jobId: string }>(response, router);
           pendingJob.current = null;
           setJobRevision((current) => current + 1);
-          showToast({ title: "เริ่มงานแบ่งเงินแล้ว" });
+          onJobCreated?.(job.jobId);
           return true;
-        }
-        const response = await fetch("/api/allocation", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(toPayload(values)),
-        });
-        const data = await readApiResponse<ApiAllocation>(response, router);
-        const allocation = mapApiAllocation(data);
-
-        setAllocations((current) => [allocation, ...current]);
-        await onChanged?.();
-        showToast({ title: successTitle ?? TH_TEXT.allocation.createSuccess });
-        return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : TH_TEXT.allocation.createFailed;
 
         setError(message);
-        showToast({
-          title: TH_TEXT.allocation.createFailed,
-          description: message,
-          type: "error",
-        });
         return false;
       } finally {
         setIsSaving(false);
       }
     },
-    [isSaving, onChanged, router, showToast, wallets]
+    [isSaving, router, wallets]
   );
 
   const updateAllocation = useCallback(
-    async (id: string, values: AllocationFormValues) => {
+    async (id: string, values: AllocationFormValues, expectedUpdatedAt?: string) => {
       const existing = allocations.find((allocation) => allocation.id === id) ?? null;
       const validationError = getAllocationValidationError(values, wallets, existing);
 
@@ -215,7 +208,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
         const response = await fetch(`/api/allocation/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(toPayload(values)),
+          body: JSON.stringify({ ...toPayload(values), expected_updated_at: expectedUpdatedAt }),
         });
         const data = await readApiResponse<ApiAllocation>(response, router);
         const allocation = mapApiAllocation(data);
@@ -244,7 +237,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
   );
 
   const deleteAllocation = useCallback(
-    async (id: string) => {
+    async (id: string, version?: string) => {
       if (isSaving) {
         return false;
       }
@@ -253,13 +246,8 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       setError(null);
 
       try {
-        const response = await fetch(`/api/allocation/${id}`, { method: "DELETE" });
-        await readApiResponse<{ id: string }>(response, router);
-
-        setAllocations((current) => current.filter((allocation) => allocation.id !== id));
-        await onChanged?.();
-        showToast({ title: TH_TEXT.allocation.deleteSuccess });
-        return true;
+        const response = await fetch(`/api/allocation/${id}`, { method: "DELETE", headers: version ? { "If-Unmodified-Since": version } : undefined });
+        return await readApiResponse<{ jobId: string; state: string }>(response, router);
       } catch (err) {
         const message = err instanceof Error ? err.message : TH_TEXT.allocation.deleteFailed;
 
@@ -274,12 +262,23 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
         setIsSaving(false);
       }
     },
-    [isSaving, onChanged, router, showToast]
+    [isSaving, router, showToast]
   );
 
   useEffect(() => {
     void loadAllocations();
   }, [loadAllocations]);
+
+  const hasActiveJobs = allocations.some(({ job_state }) =>
+    job_state === "queued" || job_state === "running" || job_state === "reversing");
+  useEffect(() => {
+    if (jobRevision > 0) void loadAllocations(true);
+  }, [jobRevision, loadAllocations]);
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const timer = setInterval(() => void loadAllocations(true), 2000);
+    return () => clearInterval(timer);
+  }, [hasActiveJobs, loadAllocations]);
 
   return {
     allocations,

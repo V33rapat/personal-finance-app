@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import Button from "@/components/ui/Button";
-import ConfirmationDialog from "@/components/ui/ConfirmationDialog";
 import { formatWalletMoney } from "../lib/allocationWallet";
 
 const labels = {
@@ -26,16 +25,27 @@ type Job = {
 };
 type Action = "resume" | "cancel-remaining" | "reverse-all";
 
-export default function AllocationJobs({ revision, onBalanceChanged }: {
+export default function AllocationJobs({ revision, onBalanceChanged, jobId, onClose, onReversed, confirmDeletion, deletionStarted }: {
   revision: number;
   onBalanceChanged: () => unknown;
+  jobId?: string;
+  onClose?: () => void;
+  onReversed?: () => void;
+  confirmDeletion?: boolean;
+  deletionStarted?: boolean;
 }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [confirmation, setConfirmation] = useState<{ job: Job; action: Exclude<Action, "resume"> }>();
+  const [confirmation, setConfirmation] = useState<{ jobId: string; action: Exclude<Action, "resume"> } | undefined>(
+    confirmDeletion && !deletionStarted && jobId ? { jobId, action: "reverse-all" } : undefined,
+  );
+  const confirmationJob = jobs.find((job) => job.id === confirmation?.jobId);
   const last = useRef<string | null>(null);
+  const awaitingReversal = useRef(Boolean(deletionStarted));
+  const reversedCallback = useRef(onReversed);
+  useEffect(() => { reversedCallback.current = onReversed; }, [onReversed]);
   const notify = useRef(onBalanceChanged);
   useEffect(() => { notify.current = onBalanceChanged; }, [onBalanceChanged]);
   useEffect(() => {
@@ -44,10 +54,18 @@ export default function AllocationJobs({ revision, onBalanceChanged }: {
     async function load() {
       let retry = true;
       try {
-        const response = await fetch("/api/allocation-jobs", { signal: controller.signal, cache: "no-store" });
+        const response = await fetch(jobId ? `/api/allocation-jobs/${jobId}` : "/api/allocation-jobs", { signal: controller.signal, cache: "no-store" });
         if (!response.ok) throw new Error("โหลดงานแบ่งเงินไม่สำเร็จ");
-        const data: Job[] = await response.json();
+        const result = await response.json();
+        const data: Job[] = jobId ? [result as Job] : result as Job[];
         if (controller.signal.aborted) return;
+        if (jobId && awaitingReversal.current && data[0]?.state === "reversed") {
+          awaitingReversal.current = false;
+          void notify.current();
+          reversedCallback.current?.();
+          return;
+        }
+        if (jobId && data[0]?.state === "reversal_failed") awaitingReversal.current = false;
         const signature = JSON.stringify(data.map((job) => [job.id, job.destinations.map((item) => item.state)]));
         if (last.current !== null && last.current !== signature) void notify.current();
         last.current = signature;
@@ -62,7 +80,7 @@ export default function AllocationJobs({ revision, onBalanceChanged }: {
     }
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [revision, refresh]);
+  }, [revision, refresh, jobId]);
 
   async function act(job: Job, action: Action) {
     if (busy) return;
@@ -71,6 +89,7 @@ export default function AllocationJobs({ revision, onBalanceChanged }: {
     try {
       const response = await fetch(`/api/allocation-jobs/${job.id}/${action}`, { method: "POST" });
       if (!response.ok) throw new Error();
+      if (jobId && action === "reverse-all") awaitingReversal.current = true;
       setConfirmation(undefined);
       setRefresh((value) => value + 1);
     } catch {
@@ -83,17 +102,19 @@ export default function AllocationJobs({ revision, onBalanceChanged }: {
 
   return (
     <section aria-label="งานแบ่งเงิน" className="space-y-3">
-      <h2 className="text-lg font-semibold">งานแบ่งเงิน</h2>
+      {!jobId && <h2 className="text-lg font-semibold">งานแบ่งเงิน</h2>}
+      {jobId && jobs.length === 0 && !error && <p role="status">กำลังโหลดสถานะการจัดสรร...</p>}
       {error && <p role="alert">{error}</p>}
-      {jobs.map((job) => {
+      {!confirmationJob && jobs.map((job) => {
         const completed = job.destinations.filter((item) => item.state === "completed").length;
         const pending = job.destinations.filter((item) => item.state === "pending").length;
         return (
-          <article key={job.id} className="space-y-3 rounded-md border border-slate-200 p-4 dark:border-slate-700">
+          <article key={job.id} className={jobId ? "space-y-4" : "space-y-3 rounded-md border border-slate-200 p-4 dark:border-slate-700"}>
             <div className="flex flex-wrap justify-between gap-2">
               <h3 className="font-semibold">{job.sourceName} · {formatWalletMoney(job.amount)}</h3>
-              <p role="status">{labels[job.state]} · โอนสำเร็จ {completed}/{job.destinations.length}</p>
+              <p role="status" aria-live="polite">{confirmDeletion && job.state === "reversing" ? "กำลังลบและย้อนเงิน..." : labels[job.state]} · โอนสำเร็จ {completed}/{job.destinations.length} กระเป๋า</p>
             </div>
+            <progress className="h-2 w-full accent-emerald-600" value={completed} max={job.destinations.length || 1} aria-label={`โอนสำเร็จ ${completed} จาก ${job.destinations.length} กระเป๋า`} />
             <p className="text-sm">แบ่งแล้ว {formatWalletMoney(job.completedAmount)} · เหลือ {formatWalletMoney(job.pendingAmount)}</p>
             <ul className="divide-y divide-slate-200 text-sm dark:divide-slate-700">
               {job.destinations.map((item) => (
@@ -104,28 +125,26 @@ export default function AllocationJobs({ revision, onBalanceChanged }: {
               ))}
             </ul>
             {job.failureCode && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{failures[job.failureCode] ?? "ดำเนินการไม่สำเร็จ"}</p>}
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {job.state === "failed" && <Button disabled={busy} onClick={() => void act(job, "resume")}>ทำต่ออีก {pending} กระเป๋า</Button>}
-              {pending > 0 && <Button variant="secondary" disabled={busy} onClick={() => { setError(""); setConfirmation({ job, action: "cancel-remaining" }); }}>ยกเลิกส่วนที่เหลือ</Button>}
-              {job.state !== "reversed" && job.state !== "reversing" && (pending > 0 || completed > 0 || job.state === "reversal_failed") && (
-                <Button variant="danger" disabled={busy} onClick={() => { setError(""); setConfirmation({ job, action: "reverse-all" }); }}>ยกเลิกทั้งหมด</Button>
-              )}
+              <Button variant="secondary" disabled={busy || pending === 0 || job.state === "reversing"} onClick={() => { setError(""); setConfirmation({ jobId: job.id, action: "cancel-remaining" }); }}>ยกเลิกส่วนที่เหลือ</Button>
+              <Button variant="danger" disabled={busy || job.state === "reversed" || job.state === "reversing" || (pending === 0 && completed === 0 && job.state !== "reversal_failed")} onClick={() => { setError(""); setConfirmation({ jobId: job.id, action: "reverse-all" }); }}>ยกเลิกทั้งหมด</Button>
+              {onClose && <Button className="ml-auto" onClick={onClose}>ปิด</Button>}
             </div>
           </article>
         );
       })}
-      {confirmation && <ConfirmationDialog
-        isOpen
-        title={confirmation.action === "reverse-all" ? "ยกเลิกทั้งหมด" : "ยกเลิกส่วนที่เหลือ"}
-        confirmText="ยืนยันการยกเลิก"
-        message={confirmation.action === "reverse-all"
-          ? `ยอดที่โอนแล้วตอนนี้ ${formatWalletMoney(confirmation.job.completedAmount)} จะย้อนทุกรายการที่สำเร็จก่อนหยุดงาน ยอดปลายทางอาจติดลบ`
-          : "หยุดแบ่งเงินส่วนที่เหลือ โดยไม่ย้อนรายการที่โอนสำเร็จแล้ว"}
-        isLoading={busy}
-        error={error}
-        onConfirm={() => void act(confirmation.job, confirmation.action)}
-        onCancel={() => setConfirmation(undefined)}
-      />}
+      {confirmation && confirmationJob && <div className="space-y-4" role="group" aria-label="ยืนยันการยกเลิก">
+        <h3 className="text-base font-semibold">{confirmDeletion ? "ยืนยันการลบการจัดสรร" : confirmation.action === "reverse-all" ? "ยืนยันยกเลิกทั้งหมด" : "ยืนยันยกเลิกส่วนที่เหลือ"}</h3>
+        <p className="text-sm text-slate-600 dark:text-slate-300">{confirmation.action === "reverse-all"
+          ? "ระบบจะย้อนรายการโอนที่ยังมีผลทั้งหมดกลับไปยังกระเป๋าต้นทาง ยอดปลายทางอาจติดลบ"
+          : "หยุดแบ่งเงินส่วนที่เหลือ โดยไม่ย้อนรายการที่โอนสำเร็จแล้ว"}</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" disabled={busy} onClick={() => confirmDeletion && onClose ? onClose() : setConfirmation(undefined)}>กลับ</Button>
+          <Button variant="danger" disabled={busy} onClick={() => void act(confirmationJob, confirmation.action)}>{busy ? "กำลังส่งคำสั่ง..." : confirmDeletion ? "ลบการจัดสรร" : "ยืนยันการยกเลิก"}</Button>
+        </div>
+      </div>}
+      {jobId && jobs.length === 0 && onClose && <div className="flex justify-end"><Button onClick={onClose}>ปิด</Button></div>}
     </section>
   );
 }

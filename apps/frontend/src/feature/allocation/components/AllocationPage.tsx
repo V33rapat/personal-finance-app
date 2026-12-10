@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Button from "@/components/ui/Button";
 import ConfirmationDialog from "@/components/ui/ConfirmationDialog";
+import { useToast } from "@/components/providers/ToastProvider";
 import { TH_TEXT } from "@/constants/th";
 import { useWallet } from "@/feature/wallet/hooks/useWallet";
 import type { AllocationFormValues, MoneyAllocation } from "../hooks/useAllocation";
@@ -25,6 +26,7 @@ function AllocationSkeleton() {
 }
 
 export default function AllocationPage() {
+  const { showToast } = useToast();
   const [activeEditor, setActiveEditor] = useState<{
     mode: "edit" | "duplicate";
     allocation: MoneyAllocation;
@@ -35,7 +37,14 @@ export default function AllocationPage() {
     allocationId?: string;
   } | null>(null);
   const [deletingAllocation, setDeletingAllocation] = useState<MoneyAllocation | null>(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deletePreviewError, setDeletePreviewError] = useState("");
+  const [deleteJobId, setDeleteJobId] = useState<string | null>(null);
+  const [deleteJobError, setDeleteJobError] = useState("");
   const [formVersion, setFormVersion] = useState(0);
+  const [progressJobId, setProgressJobId] = useState<string | null>(null);
+  const [confirmJobDeletion, setConfirmJobDeletion] = useState(false);
+  const [deletionStarted, setDeletionStarted] = useState(false);
   const {
     wallets,
     isLoading: isWalletLoading,
@@ -51,8 +60,43 @@ export default function AllocationPage() {
     jobRevision,
     updateAllocation,
     deleteAllocation,
+    loadAllocations,
   } = useAllocation({ wallets, onChanged: reloadWallets });
   const eligibleWallets = useMemo(() => getEligibleAllocationWallets(wallets), [wallets]);
+  useEffect(() => {
+    if (!deleteJobId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/allocation-jobs/${deleteJobId}`, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const job = await response.json();
+        if (controller.signal.aborted) return;
+        if (job.state === "reversed") {
+          setDeleteJobId(null);
+          setDeletingAllocation(null);
+          void reloadWallets();
+          void loadAllocations(true);
+          showToast({ title: "ลบการจัดสรรสำเร็จ" });
+          return;
+        }
+        if (job.state === "reversal_failed") {
+          setDeleteJobId(null);
+          setDeleteJobError("ยังลบการจัดสรรไม่สำเร็จ กรุณาตรวจสอบกระเป๋าที่เกี่ยวข้องแล้วลองอีกครั้ง");
+          void loadAllocations(true);
+          return;
+        }
+        setDeleteJobError("");
+      } catch {
+        if (controller.signal.aborted) return;
+        setDeleteJobError("ตรวจสอบสถานะไม่ได้ กำลังลองใหม่ โปรดรอสักครู่");
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [deleteJobId, loadAllocations, reloadWallets, showToast]);
   const initialValues = useMemo(
     () => {
       if (!activeEditor) return undefined;
@@ -124,16 +168,15 @@ export default function AllocationPage() {
     }
 
     const success = pendingOperation.type === "update" && pendingOperation.allocationId
-      ? await updateAllocation(pendingOperation.allocationId, pendingValues)
+      ? await updateAllocation(pendingOperation.allocationId, pendingValues, activeEditor?.allocation.updated_at)
       : await createAllocation(
           pendingValues,
-          pendingOperation.type === "duplicate" ? TH_TEXT.allocation.duplicateSuccess : undefined,
+          setProgressJobId,
         );
 
-    setPendingValues(null);
-    setPendingOperation(null);
-
     if (success) {
+      setPendingValues(null);
+      setPendingOperation(null);
       setActiveEditor(null);
       setFormVersion((current) => current + 1);
     }
@@ -144,13 +187,31 @@ export default function AllocationPage() {
       return;
     }
 
-    const success = await deleteAllocation(deletingAllocation.id);
+    const result = await deleteAllocation(deletingAllocation.id, deletingAllocation.updated_at);
 
-    if (success) {
+    if (result) {
       if (activeEditor?.allocation.id === deletingAllocation.id) {
         setActiveEditor(null);
       }
-      setDeletingAllocation(null);
+      setDeleteJobError("");
+      setDeleteJobId(result.jobId);
+    }
+  };
+
+  const openDelete = async (allocation: MoneyAllocation) => {
+    setDeletingAllocation(allocation);
+    setDeletePreviewError("");
+    setDeleteJobError("");
+    setDeleteLoading(true);
+    try {
+      const response = await fetch(`/api/allocation/${allocation.id}`, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const latest = await response.json();
+      setDeletingAllocation(latest);
+    } catch {
+      setDeletePreviewError("โหลดรายละเอียดไม่สำเร็จ กรุณาปิดหน้าต่างและลองอีกครั้ง");
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
@@ -213,13 +274,38 @@ export default function AllocationPage() {
             isSaving={isSaving}
             onEdit={handleEdit}
             onDuplicate={handleDuplicate}
-            onDelete={setDeletingAllocation}
+            onDelete={(allocation) => void openDelete(allocation)}
+            onTrack={(allocation) => {
+              setConfirmJobDeletion(false);
+              setDeletionStarted(false);
+              setProgressJobId(allocation.job_id ?? null);
+            }}
           />
         </>
       )}
 
-      {process.env.NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED === "true" && (
-        <AllocationJobs revision={jobRevision} onBalanceChanged={reloadWallets} />
+      {(progressJobId || (pendingValues && pendingOperation?.type !== "update")) && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="allocation-progress-title" className="relative max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg bg-white p-6 shadow-xl dark:bg-slate-900">
+            {progressJobId ? <>
+              <h2 id="allocation-progress-title" className="mb-4 text-lg font-semibold">{confirmJobDeletion ? "การลบการจัดสรร" : "ความคืบหน้าการจัดสรร"}</h2>
+              <AllocationJobs revision={jobRevision} onBalanceChanged={() => { void reloadWallets(); void loadAllocations(true); }} jobId={progressJobId} confirmDeletion={confirmJobDeletion} deletionStarted={deletionStarted} onClose={() => { setProgressJobId(null); setConfirmJobDeletion(false); setDeletionStarted(false); void loadAllocations(true); }} onReversed={() => { setProgressJobId(null); setConfirmJobDeletion(false); setDeletionStarted(false); showToast({ title: confirmJobDeletion ? "ลบการจัดสรรสำเร็จ" : "ยกเลิกและย้อนรายการทั้งหมดสำเร็จ" }); }} />
+            </> : pendingValues && <>
+              <h2 id="allocation-progress-title" className="text-lg font-semibold">ยืนยันการจัดสรรเงิน</h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">ตรวจสอบรายละเอียดก่อนเริ่มจัดสรร</p>
+              <dl className="mt-5 space-y-3 text-sm">
+                <div><dt className="text-slate-500">กระเป๋าต้นทาง</dt><dd className="mt-1 font-semibold">{wallets.find((wallet) => wallet.id === pendingValues.source_wallet_id)?.name ?? TH_TEXT.common.none}</dd></div>
+                <div className="flex justify-between gap-4"><dt>ยอดจัดสรรทั้งหมด</dt><dd className="font-semibold">{formatWalletMoney(pendingValues.amount)}</dd></div>
+              </dl>
+              <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-700">
+                <div className="flex justify-between text-sm font-semibold"><h3>กระเป๋าปลายทาง</h3><span>{pendingValues.destinations.length} ใบ</span></div>
+                <ol className="mt-2 divide-y divide-slate-200 text-sm dark:divide-slate-700">{pendingValues.destinations.map((destination, index) => <li key={`${destination.wallet_id}-${index}`} className="flex justify-between gap-4 py-3"><span>{index + 1}. {wallets.find((wallet) => wallet.id === destination.wallet_id)?.name ?? TH_TEXT.allocation.destinationWallet}</span><span className="shrink-0">{formatWalletMoney(destination.amount)}</span></li>)}</ol>
+              </div>
+              {allocationError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{allocationError}</p>}
+              <div className="mt-5 flex flex-wrap justify-end gap-3"><Button variant="secondary" disabled={isSaving} onClick={handleCancelConfirmation}>กลับไปแก้ไข</Button><Button disabled={isSaving} onClick={() => void handleConfirmSubmit()}>{isSaving ? "กำลังส่งคำขอ..." : "ยืนยันการจัดสรร"}</Button></div>
+            </>}
+          </div>
+        </div>
       )}
 
       {activeEditor && initialValues && (
@@ -236,7 +322,7 @@ export default function AllocationPage() {
       )}
 
       <ConfirmationDialog
-        isOpen={!!pendingValues}
+        isOpen={!!pendingValues && pendingOperation?.type === "update"}
         title={
           pendingOperation?.type === "update"
             ? TH_TEXT.allocation.confirmUpdateTitle
@@ -258,18 +344,22 @@ export default function AllocationPage() {
         onCancel={handleCancelConfirmation}
       />
 
-      <ConfirmationDialog
-        isOpen={!!deletingAllocation}
-        title={TH_TEXT.allocation.deleteConfirmTitle}
-        message={TH_TEXT.allocation.deleteConfirmMessage.replace(
-          "%s",
-          deletingAllocation?.source_wallet_name ?? ""
-        )}
-        confirmText={TH_TEXT.common.delete}
-        isLoading={isSaving}
-        onConfirm={() => void handleDelete()}
-        onCancel={() => setDeletingAllocation(null)}
-      />
+      {deletingAllocation && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="delete-allocation-title" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-xl dark:bg-slate-900">
+          <h2 id="delete-allocation-title" className="text-lg font-semibold">ยืนยันการลบการจัดสรร</h2>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">การลบจะย้อนเงินที่จัดสรรกลับไปยังกระเป๋าต้นทาง</p>
+          {deleteLoading ? <p role="status" className="mt-4">กำลังโหลดรายละเอียด...</p> : deletePreviewError ? <p role="alert" className="mt-4 text-red-700">{deletePreviewError}</p> : <>
+            <h3 className="mt-5 text-sm font-semibold">กระเป๋าที่จะถูกดึงเงินกลับ</h3>
+            <ul className="mt-2 divide-y divide-slate-200 text-sm dark:divide-slate-700">{deletingAllocation.destinations.map((item) => <li key={item.transfer_id} className="flex justify-between gap-4 py-2"><span>{item.wallet_name}</span><span className="shrink-0 font-medium text-red-700 dark:text-red-400">−{formatWalletMoney(item.amount)}</span></li>)}</ul>
+            <h3 className="mt-5 text-sm font-semibold">กระเป๋าที่จะได้รับเงินคืน</h3>
+            <div className="mt-2 flex justify-between gap-4 text-sm"><span>{deletingAllocation.source_wallet_name}</span><span className="shrink-0 font-medium text-emerald-700 dark:text-emerald-400">+{formatWalletMoney(deletingAllocation.amount)}</span></div>
+            <p className="mt-5 text-sm text-amber-700 dark:text-amber-300">ยอดในกระเป๋าที่ถูกดึงเงินกลับอาจติดลบได้</p>
+          </>}
+          {allocationError && <p role="alert" className="mt-3 text-sm text-red-700">{allocationError}</p>}
+          {deleteJobError && <p role="alert" className="mt-3 text-sm text-red-700">{deleteJobError}</p>}
+          <div className="mt-6 flex flex-wrap justify-end gap-3"><Button variant="secondary" disabled={isSaving || !!deleteJobId} onClick={() => setDeletingAllocation(null)}>กลับ</Button><Button variant="danger" disabled={isSaving || !!deleteJobId || deleteLoading || !!deletePreviewError} onClick={() => void handleDelete()}>{isSaving ? "กำลังส่งคำสั่ง..." : deleteJobId ? "กำลังลบและย้อนเงิน..." : "ลบการจัดสรร"}</Button></div>
+        </div>
+      </div>}
     </div>
   );
 }

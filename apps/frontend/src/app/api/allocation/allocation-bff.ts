@@ -13,6 +13,7 @@ interface AllocationDestinationRequestBody {
 }
 
 export interface AllocationRequestBody {
+  expected_updated_at?: string;
   sourceWalletId?: string | null;
   source_wallet_id?: string | null;
   amount?: number | string | null;

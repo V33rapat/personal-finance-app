@@ -57,7 +57,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         "Content-Type": "application/json",
         ...authHeader,
       },
-      body: JSON.stringify(toBackendAllocationBody(body)),
+      body: JSON.stringify({ ...toBackendAllocationBody(body), expected_updated_at: body.expected_updated_at }),
       cache: "no-store",
     });
     const data = await readJson(response);
@@ -75,7 +75,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function DELETE(_: NextRequest, context: RouteContext) {
+export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
     const authHeader = await getAuthHeader();
 
@@ -86,7 +86,7 @@ export async function DELETE(_: NextRequest, context: RouteContext) {
     const { id } = await context.params;
     const response = await fetch(`${getBackendUrl()}/allocation/${id}`, {
       method: "DELETE",
-      headers: authHeader,
+      headers: { ...authHeader, ...(request.headers.get("if-unmodified-since") ? { "if-unmodified-since": request.headers.get("if-unmodified-since")! } : {}) },
       cache: "no-store",
     });
     const data = await readJson(response);
