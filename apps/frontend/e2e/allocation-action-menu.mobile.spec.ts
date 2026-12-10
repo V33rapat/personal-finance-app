@@ -10,6 +10,8 @@ test("allocation action menu and editor fit on a mobile viewport", async ({ page
 
   try {
     await page.goto("/allocation");
+    const announcementClose = page.getByRole("button", { name: "ปิดประกาศ" });
+    if (await announcementClose.isVisible()) await announcementClose.click();
     await expect(page.getByRole("heading", { name: "จัดสรรเงิน", exact: true })).toBeVisible();
     fixture = await createAllocationActionFixture(page, marker);
     await page.reload();
