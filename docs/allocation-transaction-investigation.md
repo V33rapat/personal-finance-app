@@ -2,26 +2,31 @@
 
 ## Background Allocation staging checklist
 
+Before applying `20261208002000_link_allocation_job_history`, back up the
+database and verify restore on staging. Stop the old API/processor and all
+allocation writers until the migration and matching API are deployed. The
+migration takes write-conflicting locks and links prior jobs to history using
+their existing transfers; it does not write balances or create ledger rows.
+Verify legacy history counts, linked job counts, wallet balances and ledger row
+counts before and after. Do not deploy the pre-link processor against the new
+history because it creates jobs and transfers without the new linkage.
+
 Apply the two additive Allocation Job migrations to the staging database,
-then generate the Prisma client and build the Backend. Run the Web Backend
-and a separate always-on process from the same artifact with
-`pnpm run start:allocation-worker` (from `apps/backend`); both point to
-the same staging database. The worker needs no HTTP port. Keep
-`ALLOCATION_JOBS_ENABLED` unset until the Worker is verified, then set it
-to `true` on the Web Backend and build the Frontend with
-`NEXT_PUBLIC_ALLOCATION_JOBS_ENABLED=true`.
+then generate the Prisma client and build the Backend. The API process starts
+the allocation processor automatically; no separate worker or feature flags
+are needed. Jobs remain in the database when the API stops. Processing resumes
+after it starts again, including after an expired lease is recovered. A sleeping
+service cannot advance jobs until it wakes up.
 
 Verify that jobs advance while the browser is closed, reappear when the page
-reopens, and resume safely after a worker restart. Test insufficient balance,
+reopens, and resume safely after an API restart. Test insufficient balance,
 both cancellation buttons, and a negative destination balance on full
 reversal using synthetic wallets. The normal debit check still applies to
 forward transfers; the negative-balance exception is restricted to a job
 reversal. A reversal failure never requeues forward work.
 
-To stop accepting new jobs, disable the Backend flag first. Keep the
-Worker running to process already accepted jobs and pending reversals;
-the status and command endpoints remain available. Do not roll back
-the migrations or deploy a pre-job backend while any jobs are active.
+Do not roll back the migrations or deploy a pre-job backend while any jobs are
+active. Verify the deployment on staging before enabling it for users.
 
 ## Status
 
