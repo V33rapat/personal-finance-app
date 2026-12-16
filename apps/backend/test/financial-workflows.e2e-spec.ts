@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { AllocationJobService } from '../src/allocation/job/allocation-job.service';
 import {
   E2eContext,
   E2eUser,
@@ -176,10 +177,27 @@ describe('Financial workflows (e2e)', () => {
     await expect(getBalance(firstDestination.id)).resolves.toBe(100);
     await expect(getBalance(secondDestination.id)).resolves.toBe(200);
 
-    await request(app.getHttpServer())
+    const deletion = await request(app.getHttpServer())
       .delete(`/allocation/${allocation.id}`)
       .set('Authorization', bearerToken(user))
-      .expect(200);
+      .expect(202);
+    const { jobId } = deletion.body as { jobId: string };
+
+    await expect(getBalance(sourceWallet.id)).resolves.toBe(200);
+    await expect(app.get(AllocationJobService).processNext()).resolves.toBe(
+      true,
+    );
+    await request(app.getHttpServer())
+      .get(`/allocation-jobs/${jobId}`)
+      .set('Authorization', bearerToken(user))
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ id: jobId, state: 'reversed' }),
+      );
+    await request(app.getHttpServer())
+      .get(`/allocation/${allocation.id}`)
+      .set('Authorization', bearerToken(user))
+      .expect(404);
 
     await expect(getBalance(sourceWallet.id)).resolves.toBe(500);
     await expect(getBalance(firstDestination.id)).resolves.toBe(0);

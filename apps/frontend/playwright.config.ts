@@ -131,7 +131,7 @@ export default defineConfig({
       reuseExistingServer: !isCi,
       env: {
         ...process.env,
-        NEXT_PUBLIC_BACKEND_URL: `http://127.0.0.1:${backendPort}`,
+        BACKEND_URL: `http://127.0.0.1:${backendPort}`,
       },
     },
   ],

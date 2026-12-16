@@ -118,7 +118,20 @@ export async function cleanupAllocationActionFixtures(page: Page, marker: string
 
   await page.evaluate(async (items) => {
     await Promise.all(
-      items.map((allocation) => fetch(`/api/allocation/${allocation.id}`, { method: "DELETE" })),
+      items.map(async (allocation) => {
+        const response = await fetch(`/api/allocation/${allocation.id}`, { method: "DELETE" });
+        if (!response.ok) throw new Error(`Allocation cleanup failed: ${response.status}`);
+        const { jobId } = await response.json();
+        for (let attempt = 0; attempt < 60; attempt++) {
+          const status = await fetch(`/api/allocation-jobs/${jobId}`, { cache: "no-store" });
+          if (!status.ok) throw new Error(`Allocation cleanup status failed: ${status.status}`);
+          const job = await status.json();
+          if (job.state === "reversed") return;
+          if (job.state === "reversal_failed") throw new Error("Allocation cleanup reversal failed");
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        throw new Error("Allocation cleanup timed out");
+      }),
     );
   }, fixtureAllocations);
 }

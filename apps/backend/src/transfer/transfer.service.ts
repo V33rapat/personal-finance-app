@@ -62,6 +62,7 @@ export class TransferService {
     userId: string,
     values: TransferValues,
     allocationId?: string,
+    balanceMode: 'apply' | 'already_applied' = 'apply',
   ) {
     const normalizedValues = this.validateTransferValues(values);
     const { fromWallet, toWallet } = await this.getTransferWallets(
@@ -72,7 +73,8 @@ export class TransferService {
     );
     const transferDate = this.toTransferDate(normalizedValues.transfer_date);
 
-    await this.applyTransferBalance(tx, userId, normalizedValues);
+    if (balanceMode === 'apply')
+      await this.applyTransferBalance(tx, userId, normalizedValues);
 
     const fromTransaction = await tx.transactions.create({
       data: {
@@ -253,10 +255,18 @@ export class TransferService {
     if (rows.length === 0) throw new NotFoundException('Transfer not found');
     const existing = await tx.transfers.findFirst({
       where: { id, ...this.getUserTransferWhere(userId) },
-      include: transferInclude,
+      include: {
+        ...transferInclude,
+        allocation_job_destination: { select: { id: true } },
+      },
     });
     if (!existing) throw new NotFoundException('Transfer not found');
     this.assertStandaloneTransfer(existing.allocation_id);
+    if (existing.allocation_job_destination) {
+      throw new BadRequestException(
+        'Manage this transfer through its allocation job',
+      );
+    }
     return existing;
   }
 

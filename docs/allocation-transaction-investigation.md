@@ -1,5 +1,33 @@
 # Allocation transaction investigation
 
+## Background Allocation staging checklist
+
+Before applying `20261208002000_link_allocation_job_history`, back up the
+database and verify restore on staging. Stop the old API/processor and all
+allocation writers until the migration and matching API are deployed. The
+migration takes write-conflicting locks and links prior jobs to history using
+their existing transfers; it does not write balances or create ledger rows.
+Verify legacy history counts, linked job counts, wallet balances and ledger row
+counts before and after. Do not deploy the pre-link processor against the new
+history because it creates jobs and transfers without the new linkage.
+
+Apply the two additive Allocation Job migrations to the staging database,
+then generate the Prisma client and build the Backend. The API process starts
+the allocation processor automatically; no separate worker or feature flags
+are needed. Jobs remain in the database when the API stops. Processing resumes
+after it starts again, including after an expired lease is recovered. A sleeping
+service cannot advance jobs until it wakes up.
+
+Verify that jobs advance while the browser is closed, reappear when the page
+reopens, and resume safely after an API restart. Test insufficient balance,
+both cancellation buttons, and a negative destination balance on full
+reversal using synthetic wallets. The normal debit check still applies to
+forward transfers; the negative-balance exception is restricted to a job
+reversal. A reversal failure never requeues forward work.
+
+Do not roll back the migrations or deploy a pre-job backend while any jobs are
+active. Verify the deployment on staging before enabling it for users.
+
 ## Status
 
 Production reported Prisma P2028 during allocation. The cause has not been
@@ -26,6 +54,67 @@ The same double-reversal race was reproduced in standalone transfer deletion.
 Standalone transfer updates and deletes now lock the transfer row and read its
 current state within the same transaction. Local integration tests cover
 concurrent standalone transfer deletes and updates.
+
+## Query Cost Decision Report: 2026-12-07
+
+**Recommendation:** remove intermediate transfer relation reads from the
+allocation-only path first, keeping standalone Transfer responses and the
+final Allocation read unchanged. Then measure on staging with the existing
+timeout and pooler. Only consider changing region, indexing, or raising
+the create timeout based on those measurements. The optimization below is
+a benchmark-only prototype, not a production code change.
+
+**Method:** PostgreSQL 17 local, isolated fixtures; 2 warm-ups and 10 measured
+creates per case. Both source and destinations are children of the same parent
+in the parented case. Each run checks balances and record counts. Client SQL
+events, Prisma operations and PostgreSQL executor times are different units.
+
+| Destinations | Flat SQL before / prototype | Parented SQL before / prototype | Flat median ms before / prototype | Parented median ms before / prototype |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 23 / 18 | 25 / 20 | 18.44 / 17.10 | 19.50 / 18.34 |
+| 2 | 35 / 25 | 39 / 29 | 27.53 / 29.26 | 30.70 / 27.42 |
+| 4 | 59 / 39 | 67 / 47 | 46.29 / 37.18 | 53.91 / 43.77 |
+| 10 | 131 / 81 | 151 / 101 | 98.49 / 77.25 | 115.97 / 98.66 |
+
+A flat Transfer emits 12 statements: 4 wallet SELECT, 2 wallet UPDATE,
+2 transaction INSERT, 1 transfer INSERT, 1 transfer SELECT, and
+2 transaction SELECT. The parented case adds 2 wallet UPDATE. Omitting
+the intermediate create include removes 5 SELECT per Transfer in both
+fixtures, leaving 7 or 9 statements respectively. This does not reduce
+the number of top-level Prisma operations; it reduces SQL inside a call.
+The local timing differences come from separate runs and are not a
+production speedup guarantee.
+
+**Latency sensitivity:** injecting a 30 ms timer before each measured
+Prisma operation gave median request times of 0.59 / 0.89 / 1.53 / 3.38 s
+for flat allocations and 0.67 / 1.07 / 1.88 / 4.32 s for parented
+allocations (1 / 2 / 4 / 10 destinations). This is an application-side
+delay, not a network emulator or a per-SQL delay; in particular it cannot
+measure the latency savings from removing SQL inside one Prisma operation.
+The 19-case integration suite also passed on the isolated database,
+including controlled lock waits and rollback, but no production lock
+wait or saturation was measured.
+
+**Server-side sample:** for 4 destinations, the representative wallet
+eligibility SELECT took 0.053 ms flat / 0.051 ms parented (median);
+the representative transfer-list SELECT took 0.0175 / 0.018 ms.
+These are PostgreSQL EXPLAIN ANALYZE execution times on small fixtures,
+not results for all generated SQL, writes, or production lock waits.
+The local database has no preloaded pg_stat_statements; no database
+configuration or writes via EXPLAIN were performed.
+
+**Decision after staging:** if wall time falls after removing the reads
+on the same pooler, keep the optimization; if a specific statement is
+slow in server metrics on representative data, inspect its plan/indexes;
+if backend time falls when compute moves nearer the same database while
+server timings stay similar, consider a region change. Collect lock wait
+metrics under contention separately. Production region A/B, production
+server execution metrics and actual pooler latency were not measured.
+
+To repeat from `apps/backend`, set `ALLOCATION_TEST_DATABASE_URL` for the
+isolated database, then run `pnpm exec ts-node scripts/benchmark-allocation-sql.ts`.
+Use `ALLOCATION_BENCHMARK_OMIT_INCLUDES=1` for the prototype, or
+`ALLOCATION_BENCHMARK_DELAY=30` for the artificial-delay comparison.
 
 ## SQL baseline: 2026-12-06
 

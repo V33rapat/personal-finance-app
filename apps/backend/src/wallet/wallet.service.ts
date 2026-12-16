@@ -207,6 +207,24 @@ export class WalletService {
     const parentBalanceDelta = childBalanceTotal.minus(wallet.balance);
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM wallets WHERE id = ${walletId}::uuid AND user_id = ${userId}::uuid FOR NO KEY UPDATE
+      `;
+      const pendingJob = await tx.allocation_jobs.findFirst({
+        where: {
+          user_id: userId,
+          state: { in: ['queued', 'running', 'failed', 'reversing'] },
+          OR: [
+            { source_wallet_id: walletId },
+            { destinations: { some: { wallet_id: walletId } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (pendingJob)
+        throw new BadRequestException(
+          'Finish or cancel the allocation job before deleting this wallet',
+        );
       if (childWallets.length > 0) {
         await tx.wallets.updateMany({
           where: {

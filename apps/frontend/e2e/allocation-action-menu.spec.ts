@@ -12,6 +12,8 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
 
   try {
     await page.goto("/allocation");
+    const announcementClose = page.getByRole("button", { name: "ปิดประกาศ" });
+    if (await announcementClose.isVisible()) await announcementClose.click();
     await expect(page.getByRole("heading", { name: "จัดสรรเงิน", exact: true })).toBeVisible();
     fixture = await createAllocationActionFixture(page, marker);
     await page.reload();
@@ -90,13 +92,13 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
     await duplicateDialog.getByRole("button", { name: "สร้างสำเนา" }).click();
 
     const duplicateConfirmation = page.getByRole("dialog", {
-      name: "ยืนยันทำสำเนาการจัดสรรเงิน?",
+      name: "ยืนยันการจัดสรรเงิน",
     });
     await expect(duplicateConfirmation).toBeVisible();
     const createRequest = page.waitForRequest(
       (request) => request.url().includes("/api/allocation") && request.method() === "POST",
     );
-    await duplicateConfirmation.getByRole("button", { name: "สร้างสำเนา" }).click();
+    await duplicateConfirmation.getByRole("button", { name: "ยืนยันการจัดสรร" }).click();
     const request = await createRequest;
     const payload = request.postDataJSON() as Record<string, unknown>;
     expect(payload).toHaveProperty("allocation_date", today);
@@ -105,6 +107,9 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
     expect(JSON.stringify(payload)).not.toContain("transfer_id");
 
     await expect(duplicateDialog).toBeHidden();
+    const progress = page.getByRole("dialog", { name: "ความคืบหน้าการจัดสรร" });
+    await expect(progress.getByText(/แบ่งครบแล้ว/)).toBeVisible({ timeout: 20_000 });
+    await progress.getByRole("button", { name: "ปิด", exact: true }).click();
     const duplicateRow = page
       .getByTestId("allocation-history-row")
       .filter({ hasText: fixture.duplicateNote });
@@ -113,12 +118,29 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
 
     await duplicateRow.locator("button[aria-haspopup='menu']").click();
     await page.getByRole("menuitem", { name: "ลบการจัดสรรเงิน" }).click();
-    const deleteConfirmation = page.getByRole("dialog", { name: "ลบการจัดสรรเงิน?" });
+    const deleteConfirmation = page.getByRole("dialog", { name: "ยืนยันการลบการจัดสรร" });
     await expect(deleteConfirmation).toBeVisible();
-    await deleteConfirmation.getByRole("button", { name: "ลบ" }).click();
+    const deletionAccepted = page.waitForResponse((response) =>
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname.startsWith("/api/allocation/"),
+    );
+    await deleteConfirmation.getByRole("button", { name: "ลบการจัดสรร", exact: true }).click();
+    expect((await deletionAccepted).status()).toBe(202);
 
     await expect(duplicateRow).toHaveCount(0);
+    await expect(page.getByText("ลบการจัดสรรสำเร็จ", { exact: true })).toBeVisible();
     await expect(editedRow).toBeVisible();
+
+    await editedRow.locator("button[aria-haspopup='menu']").click();
+    await page.getByRole("menuitem", { name: "ลบการจัดสรรเงิน" }).click();
+    await expect(deleteConfirmation).toBeVisible();
+    const legacyDeletionAccepted = page.waitForResponse((response) =>
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname.startsWith("/api/allocation/"),
+    );
+    await deleteConfirmation.getByRole("button", { name: "ลบการจัดสรร", exact: true }).click();
+    expect((await legacyDeletionAccepted).status()).toBe(202);
+    await expect(editedRow).toHaveCount(0);
   } finally {
     if (fixture) await cleanupAllocationActionFixtures(page, fixture.marker);
   }

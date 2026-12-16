@@ -71,6 +71,13 @@ export async function cleanupE2eUsers(
   });
   const walletIds = wallets.map((wallet) => wallet.id);
 
+  await prisma.allocation_job_destinations.deleteMany({
+    where: { job: { user_id: { in: userIds } } },
+  });
+  await prisma.allocation_jobs.deleteMany({
+    where: { user_id: { in: userIds } },
+  });
+
   if (walletIds.length > 0) {
     await prisma.transfers.deleteMany({
       where: {

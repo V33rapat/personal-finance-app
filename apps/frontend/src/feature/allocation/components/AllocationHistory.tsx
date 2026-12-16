@@ -13,6 +13,7 @@ interface AllocationHistoryProps {
   onEdit: (allocation: MoneyAllocation) => void;
   onDuplicate: (allocation: MoneyAllocation) => void;
   onDelete: (allocation: MoneyAllocation) => void;
+  onTrack: (allocation: MoneyAllocation) => void;
 }
 
 function formatDate(value: string) {
@@ -26,6 +27,7 @@ export default function AllocationHistory({
   onEdit,
   onDuplicate,
   onDelete,
+  onTrack,
 }: AllocationHistoryProps) {
   return (
     <section className="rounded-2xl border border-slate-200/80 bg-white/85 p-6 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-slate-950/40">
@@ -56,6 +58,8 @@ export default function AllocationHistory({
       ) : (
         <div className="mt-5 space-y-3">
           {allocations.map((allocation) => {
+            const state = allocation.job_state;
+            const inProgress = !!state && state !== "completed" && state !== "cancelled_remaining";
             return (
               <article
                 key={allocation.id}
@@ -73,6 +77,8 @@ export default function AllocationHistory({
                     <p className="mt-2 text-lg font-bold text-slate-900 dark:text-slate-50">
                       {formatWalletMoney(allocation.amount)}
                     </p>
+                    {state === "cancelled_remaining" && <p className="text-sm">ยกเลิกส่วนที่เหลือ · โอนจริง {formatWalletMoney(allocation.amount)} จาก {formatWalletMoney(allocation.planned_amount ?? allocation.amount)}</p>}
+                    {inProgress && <p className="text-sm">{state === "failed" ? "หยุดชั่วคราว" : state === "reversal_failed" ? "ย้อนเงินไม่สำเร็จ" : state === "reversing" ? "กำลังย้อนเงิน" : state === "queued" ? "รอดำเนินการ" : "กำลังจัดสรร"} · จาก {formatWalletMoney(allocation.planned_amount ?? allocation.amount)}</p>}
                   </div>
 
                   <div>
@@ -104,13 +110,13 @@ export default function AllocationHistory({
                     </p>
                   </div>
 
-                  <AllocationActionMenu
+                  {inProgress ? <button type="button" className="justify-self-start rounded-md border border-slate-300 px-3 py-2 text-sm font-medium dark:border-slate-700" onClick={() => onTrack(allocation)}>{state === "failed" ? "ทำต่อหรือยกเลิก" : "ดูสถานะ"}</button> : <AllocationActionMenu
                     label={TH_TEXT.allocation.actionsFor.replace("%s", formatDate(allocation.allocation_date))}
                     disabled={isSaving}
                     onEdit={() => onEdit(allocation)}
                     onDuplicate={() => onDuplicate(allocation)}
                     onDelete={() => onDelete(allocation)}
-                  />
+                  />}
                 </div>
               </article>
             );

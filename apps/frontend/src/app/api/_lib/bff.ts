@@ -2,12 +2,12 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 export function getBackendUrl() {
-  const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL
+  const backendUrl = (process.env.BACKEND_URL ?? process.env.NEXT_PUBLIC_BACKEND_URL)
     ?.trim()
     .replace(/\/+$/, "");
 
   if (!backendUrl) {
-    throw new Error("NEXT_PUBLIC_BACKEND_URL is not configured");
+    throw new Error("BACKEND_URL or NEXT_PUBLIC_BACKEND_URL is not configured");
   }
 
   return backendUrl;

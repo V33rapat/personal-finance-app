@@ -302,6 +302,7 @@ model transfers {
   wallets_transfers_from_wallet_idTowallets                wallets            @relation("transfers_from_wallet_idTowallets", fields: [from_wallet_id], references: [id], onUpdate: NoAction)
   transactions_transfers_to_transaction_idTotransactions   transactions?      @relation("transfers_to_transaction_idTotransactions", fields: [to_transaction_id], references: [id], onUpdate: NoAction)
   wallets_transfers_to_wallet_idTowallets                  wallets            @relation("transfers_to_wallet_idTowallets", fields: [to_wallet_id], references: [id], onUpdate: NoAction)
+  allocation_job_destination                              allocation_job_destinations?
 
   @@index([transfer_date(sort: Desc)], map: "idx_transfers_date")
   @@index([deleted_at], map: "idx_transfers_deleted_at")
@@ -323,6 +324,9 @@ model money_allocations {
   users                                               users       @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   wallets_money_allocations_source_wallet_idTowallets wallets     @relation("money_allocations_source_wallet_idTowallets", fields: [source_wallet_id], references: [id], onUpdate: NoAction)
   transfers                                           transfers[]
+  job                                                 allocation_jobs?
+
+  @@unique([id, user_id])
 
   @@index([user_id, deleted_at, allocation_date(sort: Desc)], map: "idx_money_allocations_user_date")
   @@index([source_wallet_id], map: "idx_money_allocations_source_wallet")
@@ -355,6 +359,7 @@ model users {
   spending_budgets                     spending_budgets[]
   spending_plans                       spending_plans[]
   wallets                              wallets[]
+  allocation_jobs                      allocation_jobs[]
 }
 
 model release_announcement_preferences {
@@ -408,6 +413,73 @@ model wallets {
   wallets                                                       wallets?                           @relation("walletsTowallets", fields: [parent_wallet_id], references: [id], onUpdate: NoAction)
   other_wallets                                                 wallets[]                          @relation("walletsTowallets")
   users                                                         users                              @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  allocation_jobs_source                                        allocation_jobs[]                  @relation("allocation_job_source")
+  allocation_job_destinations                                   allocation_job_destinations[]
+}
+
+model allocation_jobs {
+  allocation_id      String?                      @unique @db.Uuid
+  allocation         money_allocations?           @relation(fields: [allocation_id, user_id], references: [id, user_id], onDelete: Restrict)
+  id                 String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id            String                       @db.Uuid
+  idempotency_key    String                       @db.VarChar(128)
+  request_hash       String                       @db.Char(64)
+  source_wallet_id   String                       @db.Uuid
+  amount             Decimal                      @db.Decimal(20, 2)
+  allocation_date    DateTime                     @db.Date
+  note               String?
+  state              allocation_job_state         @default(queued)
+  lease_token        String?                      @db.Uuid
+  lease_expires_at   DateTime?                    @db.Timestamptz(6)
+  failure_code       String?                      @db.VarChar(80)
+  remaining_cancelled_at DateTime?                @db.Timestamptz(6)
+  reversed_at        DateTime?                    @db.Timestamptz(6)
+  created_at         DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime                     @updatedAt @db.Timestamptz(6)
+  user               users                        @relation(fields: [user_id], references: [id], onDelete: Restrict)
+  source_wallet      wallets                      @relation("allocation_job_source", fields: [source_wallet_id], references: [id], onDelete: Restrict)
+  destinations       allocation_job_destinations[]
+
+  @@unique([user_id, idempotency_key])
+  @@unique([allocation_id, user_id])
+  @@index([state, lease_expires_at, created_at])
+}
+
+model allocation_job_destinations {
+  id            String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  job_id        String                       @db.Uuid
+  wallet_id     String                       @db.Uuid
+  position      Int
+  amount        Decimal                      @db.Decimal(20, 2)
+  state         allocation_job_item_state    @default(pending)
+  transfer_id   String?                      @unique @db.Uuid
+  created_at    DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime                     @updatedAt @db.Timestamptz(6)
+  job           allocation_jobs              @relation(fields: [job_id], references: [id], onDelete: Restrict)
+  wallet        wallets                      @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  transfer      transfers?                   @relation(fields: [transfer_id], references: [id], onDelete: Restrict)
+
+  @@unique([job_id, position])
+  @@unique([job_id, wallet_id])
+  @@index([wallet_id])
+}
+
+enum allocation_job_state {
+  queued
+  running
+  failed
+  completed
+  cancelled_remaining
+  reversal_failed
+  reversed
+  reversing
+}
+
+enum allocation_job_item_state {
+  pending
+  completed
+  cancelled
+  reversed
 }
 
 enum transaction_type {
