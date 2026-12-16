@@ -7,7 +7,9 @@ describe('AllocationJobProcessor', () => {
 
   it('polls once when started twice and stops scheduling after shutdown', async () => {
     const processNext = jest.fn().mockResolvedValue(false);
-    const processor = new AllocationJobProcessor({ processNext } as unknown as AllocationJobService);
+    const processor = new AllocationJobProcessor({
+      processNext,
+    } as unknown as AllocationJobService);
     processor.start();
     processor.start();
     await jest.advanceTimersByTimeAsync(0);
@@ -18,8 +20,13 @@ describe('AllocationJobProcessor', () => {
   });
 
   it('retries after an unexpected failure', async () => {
-    const processNext = jest.fn().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(false);
-    const processor = new AllocationJobProcessor({ processNext } as unknown as AllocationJobService);
+    const processNext = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue(false);
+    const processor = new AllocationJobProcessor({
+      processNext,
+    } as unknown as AllocationJobService);
     processor.start();
     await jest.advanceTimersByTimeAsync(3000);
     expect(processNext).toHaveBeenCalledTimes(2);

@@ -28,7 +28,7 @@ export class AllocationJobProcessor implements OnModuleDestroy {
     try {
       const processed = await this.jobs.processNext();
       this.schedule(processed ? 0 : 1000);
-    } catch (error) {
+    } catch {
       this.logger.warn('Allocation queue unavailable; polling again');
       this.schedule(3000);
     }

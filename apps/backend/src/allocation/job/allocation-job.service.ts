@@ -21,11 +21,15 @@ import {
 const historyDetails = {
   allocation: {
     include: {
-      wallets_money_allocations_source_wallet_idTowallets: { select: { name: true } },
+      wallets_money_allocations_source_wallet_idTowallets: {
+        select: { name: true },
+      },
       transfers: {
         where: { deleted_at: null },
         orderBy: { created_at: 'asc' },
-        include: { wallets_transfers_to_wallet_idTowallets: { select: { name: true } } },
+        include: {
+          wallets_transfers_to_wallet_idTowallets: { select: { name: true } },
+        },
       },
     },
   },
@@ -39,7 +43,9 @@ const details = {
   },
 } satisfies Prisma.allocation_jobsInclude;
 const responseDetails = { ...details, ...historyDetails };
-type Job = Prisma.allocation_jobsGetPayload<{ include: typeof responseDetails }>;
+type Job = Prisma.allocation_jobsGetPayload<{
+  include: typeof responseDetails;
+}>;
 
 @Injectable()
 export class AllocationJobService {
@@ -140,9 +146,12 @@ export class AllocationJobService {
 
   private response(job: Job) {
     const history = job.allocation;
-    const edited = history && history.transfers.some(
-      (transfer) => !job.destinations.some((item) => item.transfer_id === transfer.id),
-    );
+    const edited =
+      history &&
+      history.transfers.some(
+        (transfer) =>
+          !job.destinations.some((item) => item.transfer_id === transfer.id),
+      );
     if (edited && history) {
       return {
         id: job.id,
@@ -150,7 +159,8 @@ export class AllocationJobService {
         amount: history.amount,
         completedAmount: history.amount.toFixed(2),
         pendingAmount: '0.00',
-        sourceName: history.wallets_money_allocations_source_wallet_idTowallets.name,
+        sourceName:
+          history.wallets_money_allocations_source_wallet_idTowallets.name,
         createdAt: job.created_at,
         failureCode: job.failure_code,
         destinations: history.transfers.map((transfer, index) => ({
@@ -316,33 +326,74 @@ export class AllocationJobService {
 
   async deleteHistory(userId: string, allocationId: string, version?: string) {
     return this.db.$transaction(async (tx) => {
-      let job = await tx.allocation_jobs.findUnique({ where: { allocation_id: allocationId } });
+      let job = await tx.allocation_jobs.findUnique({
+        where: { allocation_id: allocationId },
+      });
       if (job) await this.locked(tx, job.id, userId);
       const rows = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM money_allocations WHERE id = ${allocationId}::uuid AND user_id = ${userId}::uuid FOR UPDATE
       `;
       if (!rows.length) throw new NotFoundException('Allocation not found');
-      const history = await tx.money_allocations.findUniqueOrThrow({ where: { id: allocationId } });
-      if (version && history.updated_at.toISOString() !== version) throw new ConflictException('Allocation changed; refresh and try again');
-      const current = await tx.allocation_jobs.findUnique({ where: { allocation_id: allocationId } });
-      if (!job && current) throw new ConflictException('Allocation changed; retry');
+      const history = await tx.money_allocations.findUniqueOrThrow({
+        where: { id: allocationId },
+      });
+      if (version && history.updated_at.toISOString() !== version)
+        throw new ConflictException(
+          'Allocation changed; refresh and try again',
+        );
+      const current = await tx.allocation_jobs.findUnique({
+        where: { allocation_id: allocationId },
+      });
+      if (!job && current)
+        throw new ConflictException('Allocation changed; retry');
       job = current;
       if (job) {
-        if (job.user_id !== userId) throw new NotFoundException('Allocation not found');
-        if (job.state === 'reversed' || job.state === 'reversing') return { jobId: job.id, state: job.state };
-        if (!['completed', 'cancelled_remaining', 'reversal_failed'].includes(job.state)) throw new ConflictException('Allocation is still running');
-        await tx.allocation_jobs.update({ where: { id: job.id }, data: { state: 'reversing', failure_code: null, lease_token: null, lease_expires_at: null } });
+        if (job.user_id !== userId)
+          throw new NotFoundException('Allocation not found');
+        if (job.state === 'reversed' || job.state === 'reversing')
+          return { jobId: job.id, state: job.state };
+        if (
+          !['completed', 'cancelled_remaining', 'reversal_failed'].includes(
+            job.state,
+          )
+        )
+          throw new ConflictException('Allocation is still running');
+        await tx.allocation_jobs.update({
+          where: { id: job.id },
+          data: {
+            state: 'reversing',
+            failure_code: null,
+            lease_token: null,
+            lease_expires_at: null,
+          },
+        });
         return { jobId: job.id, state: 'reversing' };
       }
-      if (history.deleted_at) throw new NotFoundException('Allocation not found');
-      const transfers = await tx.transfers.findMany({ where: { allocation_id: allocationId, deleted_at: null } });
-      if (!transfers.length || transfers.some(t => !t.from_transaction_id || !t.to_transaction_id)) throw new ConflictException('Allocation records are unavailable');
-      const created = await tx.allocation_jobs.create({ data: {
-        allocation_id: allocationId, user_id: userId, source_wallet_id: history.source_wallet_id,
-        amount: history.amount, allocation_date: history.allocation_date, note: history.note,
-        idempotency_key: `delete-${allocationId}`, request_hash: createHash('sha256').update(`delete-${allocationId}`).digest('hex'),
-        state: 'reversing',
-      } });
+      if (history.deleted_at)
+        throw new NotFoundException('Allocation not found');
+      const transfers = await tx.transfers.findMany({
+        where: { allocation_id: allocationId, deleted_at: null },
+      });
+      if (
+        !transfers.length ||
+        transfers.some((t) => !t.from_transaction_id || !t.to_transaction_id)
+      )
+        throw new ConflictException('Allocation records are unavailable');
+      const created = await tx.allocation_jobs.create({
+        data: {
+          allocation_id: allocationId,
+          user_id: userId,
+          source_wallet_id: history.source_wallet_id,
+          amount: history.amount,
+          allocation_date: history.allocation_date,
+          note: history.note,
+          idempotency_key: `delete-${allocationId}`,
+          request_hash: createHash('sha256')
+            .update(`delete-${allocationId}`)
+            .digest('hex'),
+          state: 'reversing',
+        },
+      });
       return { jobId: created.id, state: created.state };
     });
   }
@@ -371,7 +422,8 @@ export class AllocationJobService {
         });
         if (
           !transfers.length &&
-          (job.destinations.length === 0 || job.destinations.some((item) => item.state === 'completed'))
+          (job.destinations.length === 0 ||
+            job.destinations.some((item) => item.state === 'completed'))
         )
           throw new ConflictException('Allocation records are unavailable');
         if (transfers.length) {

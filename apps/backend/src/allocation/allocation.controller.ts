@@ -21,7 +21,10 @@ import { AllocationJobService } from './job/allocation-job.service';
 @Controller('allocation')
 @UseGuards(JwtAuthGuard)
 export class AllocationController {
-  constructor(private readonly allocationService: AllocationService, private readonly jobs: AllocationJobService) {}
+  constructor(
+    private readonly allocationService: AllocationService,
+    private readonly jobs: AllocationJobService,
+  ) {}
 
   @Post()
   create(@Req() req: AuthenticatedRequest, @Body() dto: CreateAllocationDto) {
@@ -49,7 +52,11 @@ export class AllocationController {
 
   @Delete(':id')
   @HttpCode(202)
-  delete(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Headers('if-unmodified-since') version?: string) {
+  delete(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Headers('if-unmodified-since') version?: string,
+  ) {
     return this.jobs.deleteHistory(req.user.sub, id, version);
   }
 }

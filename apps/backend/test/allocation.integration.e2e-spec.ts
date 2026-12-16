@@ -293,23 +293,45 @@ integration('allocation integration (dedicated local database)', () => {
   });
 
   it('reverses the updated transfers when editing locks legacy history before deletion', async () => {
-    const jobs = new AllocationJobService(prisma as PrismaService, allocation, transfer);
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
     const history = await allocation.create(userId, values(1));
     const results = await race(
-      () => allocation.update(userId, history.id, { ...values(1), destinations: [{ wallet_id: destinations[1], amount: 10 }] }),
+      () =>
+        allocation.update(userId, history.id, {
+          ...values(1),
+          destinations: [{ wallet_id: destinations[1], amount: 10 }],
+        }),
       () => jobs.deleteHistory(userId, history.id),
     );
     expect(results[0].status).toBe('fulfilled');
     expect(results[1].status).toBe('fulfilled');
-    const job = await prisma.allocation_jobs.findUniqueOrThrow({ where: { allocation_id: history.id } });
+    const job = await prisma.allocation_jobs.findUniqueOrThrow({
+      where: { allocation_id: history.id },
+    });
     await jobs.processNext();
     expect((await jobs.get(userId, job.id)).state).toBe('reversed');
-    expect(await prisma.transfers.count({ where: { allocation_id: history.id, deleted_at: null } })).toBe(0);
-    expect((await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })).balance.toString()).toBe('100');
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: history.id, deleted_at: null },
+      }),
+    ).toBe(0);
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.toString(),
+    ).toBe('100');
   });
 
   it('serializes legacy deletion against concurrent editing', async () => {
-    const jobs = new AllocationJobService(prisma as PrismaService, allocation, transfer);
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
     const history = await allocation.create(userId, values(1));
     const results = await race(
       () => jobs.deleteHistory(userId, history.id),
@@ -318,41 +340,94 @@ integration('allocation integration (dedicated local database)', () => {
     expect(results[0].status).toBe('fulfilled');
     expect(results[1].status).toBe('rejected');
     await jobs.processNext();
-    expect(await prisma.transfers.count({ where: { allocation_id: history.id, deleted_at: null } })).toBe(0);
-    expect((await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })).balance.toString()).toBe('100');
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: history.id, deleted_at: null },
+      }),
+    ).toBe(0);
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.toString(),
+    ).toBe('100');
   });
 
   it('does not allow another user to queue deletion of legacy history', async () => {
-    const jobs = new AllocationJobService(prisma as PrismaService, allocation, transfer);
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
     const history = await allocation.create(userId, values(1));
-    await expect(jobs.deleteHistory(randomUUID(), history.id)).rejects.toThrow();
-    expect(await prisma.allocation_jobs.count({ where: { allocation_id: history.id } })).toBe(0);
+    await expect(
+      jobs.deleteHistory(randomUUID(), history.id),
+    ).rejects.toThrow();
+    expect(
+      await prisma.allocation_jobs.count({
+        where: { allocation_id: history.id },
+      }),
+    ).toBe(0);
   });
 
   it('does not hide a legacy allocation if its transfer disappears after queueing', async () => {
-    const jobs = new AllocationJobService(prisma as PrismaService, allocation, transfer);
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
     const history = await allocation.create(userId, values(1));
     const { jobId } = await jobs.deleteHistory(userId, history.id);
-    await prisma.transfers.updateMany({ where: { allocation_id: history.id }, data: { deleted_at: new Date() } });
-    const before = await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } });
+    await prisma.transfers.updateMany({
+      where: { allocation_id: history.id },
+      data: { deleted_at: new Date() },
+    });
+    const before = await prisma.wallets.findUniqueOrThrow({
+      where: { id: sourceId },
+    });
     await jobs.processNext();
     expect((await jobs.get(userId, jobId)).state).toBe('reversal_failed');
-    expect((await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })).balance.equals(before.balance)).toBe(true);
-    expect((await prisma.money_allocations.findUniqueOrThrow({ where: { id: history.id } })).deleted_at).toBeNull();
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.equals(before.balance),
+    ).toBe(true);
+    expect(
+      (
+        await prisma.money_allocations.findUniqueOrThrow({
+          where: { id: history.id },
+        })
+      ).deleted_at,
+    ).toBeNull();
   });
 
   it('queues one legacy deletion and reverses once even with concurrent requests', async () => {
-    const jobs = new AllocationJobService(prisma as PrismaService, allocation, transfer);
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
     const history = await allocation.create(userId, values(1));
-    const results = await Promise.allSettled([jobs.deleteHistory(userId, history.id), jobs.deleteHistory(userId, history.id)]);
-    const accepted = results.filter((r): r is PromiseFulfilledResult<{ jobId: string; state: string }> => r.status === 'fulfilled');
+    const results = await Promise.allSettled([
+      jobs.deleteHistory(userId, history.id),
+      jobs.deleteHistory(userId, history.id),
+    ]);
+    const accepted = results.filter(
+      (r): r is PromiseFulfilledResult<{ jobId: string; state: string }> =>
+        r.status === 'fulfilled',
+    );
     expect(accepted.length).toBeGreaterThan(0);
     const retry = await jobs.deleteHistory(userId, history.id);
     expect(accepted.every((r) => r.value.jobId === retry.jobId)).toBe(true);
     await jobs.processNext();
     expect((await jobs.get(userId, retry.jobId)).state).toBe('reversed');
-    expect(await prisma.transfers.count({ where: { allocation_id: history.id, deleted_at: null } })).toBe(0);
-    expect((await jobs.deleteHistory(userId, history.id)).state).toBe('reversed');
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: history.id, deleted_at: null },
+      }),
+    ).toBe(0);
+    expect((await jobs.deleteHistory(userId, history.id)).state).toBe(
+      'reversed',
+    );
   });
 
   it('hides cancellation before the first transfer without deleting the job', async () => {
