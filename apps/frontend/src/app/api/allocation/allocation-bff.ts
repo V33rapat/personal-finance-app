@@ -7,6 +7,7 @@ export {
 } from "../_lib/bff";
 
 interface AllocationDestinationRequestBody {
+  source_wallet_id?: string;
   walletId?: string | null;
   wallet_id?: string | null;
   amount?: number | string | null;
@@ -38,6 +39,7 @@ function toBackendDestination(destination: AllocationDestinationRequestBody) {
         ? destination.walletId
         : destination.wallet_id,
     amount: toBackendAmount(destination.amount),
+    source_wallet_id: destination.source_wallet_id,
   };
 }
 
