@@ -1,5 +1,46 @@
 # Allocation transaction investigation
 
+## Allocation edit jobs
+
+Deploy migrations `20261220000000_add_allocation_edit_jobs` and
+`20261220001000_harden_allocation_edit_steps` before the matching
+API and frontend. It adds edit job/step tables and optional per-destination
+sources; it does not rewrite balances or existing transfer history. Back up and
+verify staging first. The existing API processor handles both queues; no new
+worker or environment flag is needed. Do not deploy an older API while an edit
+is active.
+
+Financial PATCH requests carry an idempotency key and the history version and
+return HTTP 202 with `editJobId`. Metadata-only edits finish synchronously.
+Each destination commits separately; a final transaction applies metadata.
+Failure preserves completed steps, and full rollback restores original transfer
+identities and balances. Monitor `allocation_edit_step` and
+`allocation_edit_failed`; local timings are not proof of production latency.
+On staging, exercise 1, 4 and 10 destinations, source changes, cancellation,
+recovery after API restart, and concurrent wallet operations with synthetic data.
+
+### Local verification (2026-12-20)
+
+Both migrations were applied to the dedicated Docker PostgreSQL database
+`walpaca_allocation_test`. Regression tests exercised one-step commits,
+insufficient funds/resume, mixed source duplication, zero history deletion,
+expired lease recovery, wallet deletion guards, parent balance auditing, and
+atomic rollback failure/retry. Browser tests exercised the editor, duplicate,
+delete, mobile layout, and reopening a failed edit after reload.
+
+Single-run worker timings from `allocation_edit_step` logs (milliseconds,
+including each transaction's work after claiming its lease, not HTTP time):
+
+| Changed destinations | Transactions including metadata | Sum of logged ms | Slowest logged ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 2 | 205 | 152 |
+| 4 | 5 | 372 | 97 |
+| 10 | 11 | 726 | 85 |
+
+These are individual local runs during the integration suite, not a
+benchmark distribution or measurement of Render/Supabase latency. The existing
+interactive transaction timeout was not changed.
+
 ## Background Allocation staging checklist
 
 Before applying `20261208002000_link_allocation_job_history`, back up the
