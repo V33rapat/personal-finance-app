@@ -13,6 +13,7 @@ import { lockWalletsForBalanceWrite } from '../../wallet/wallet-write-lock';
 import { AllocationService } from '../allocation.service';
 import { CreateAllocationDto } from '../dto/create-allocation.dto';
 import { claimAllocationJob } from './allocation-job-lease';
+import { activeEditStates } from './allocation-edit-job-state';
 import {
   AllocationJobCommand,
   canRequestJobCommand,
@@ -77,6 +78,9 @@ export class AllocationJobService {
         const ids = [
           values.source_wallet_id,
           ...values.destinations.map((item) => item.wallet_id),
+          ...values.destinations.map(
+            (item) => item.source_wallet_id ?? values.source_wallet_id,
+          ),
         ];
         await lockWalletsForBalanceWrite(tx, userId, ids);
         await this.allocation.assertEligibleWallets(tx, userId, ids);
@@ -102,6 +106,7 @@ export class AllocationJobService {
             destinations: {
               create: values.destinations.map((item, index) => ({
                 wallet_id: item.wallet_id,
+                source_wallet_id: item.source_wallet_id,
                 amount: item.amount,
                 position: index + 1,
               })),
@@ -148,10 +153,12 @@ export class AllocationJobService {
     const history = job.allocation;
     const edited =
       history &&
-      history.transfers.some(
+      (history.transfers.some(
         (transfer) =>
           !job.destinations.some((item) => item.transfer_id === transfer.id),
-      );
+      ) ||
+        history.transfers.length !==
+          job.destinations.filter((item) => item.state === 'completed').length);
     if (edited && history) {
       return {
         id: job.id,
@@ -232,14 +239,14 @@ export class AllocationJobService {
         const item = pending[0];
         if (item) {
           await lockWalletsForBalanceWrite(tx, job.user_id, [
-            job.source_wallet_id,
+            item.source_wallet_id ?? job.source_wallet_id,
             item.wallet_id,
           ]);
           const transfer = await this.transfers.createInTransaction(
             tx,
             job.user_id,
             {
-              from_wallet_id: job.source_wallet_id,
+              from_wallet_id: item.source_wallet_id ?? job.source_wallet_id,
               to_wallet_id: item.wallet_id,
               amount: item.amount,
               transfer_date: job.allocation_date.toISOString().slice(0, 10),
@@ -295,6 +302,16 @@ export class AllocationJobService {
   async command(userId: string, id: string, command: AllocationJobCommand) {
     await this.db.$transaction(async (tx) => {
       const job = await this.locked(tx, id, userId);
+      if (
+        job.allocation_id &&
+        (await tx.allocation_edit_jobs.findFirst({
+          where: {
+            allocation_id: job.allocation_id,
+            state: { in: [...activeEditStates] },
+          },
+        }))
+      )
+        throw new ConflictException('Allocation edit is still running');
       if (!canRequestJobCommand(job.state, command)) return;
       if (command !== 'resume') {
         await tx.allocation_job_destinations.updateMany({
@@ -337,6 +354,15 @@ export class AllocationJobService {
       const history = await tx.money_allocations.findUniqueOrThrow({
         where: { id: allocationId },
       });
+      if (
+        await tx.allocation_edit_jobs.findFirst({
+          where: {
+            allocation_id: allocationId,
+            state: { in: [...activeEditStates] },
+          },
+        })
+      )
+        throw new ConflictException('Allocation edit is still running');
       if (version && history.updated_at.toISOString() !== version)
         throw new ConflictException(
           'Allocation changed; refresh and try again',
@@ -375,7 +401,7 @@ export class AllocationJobService {
         where: { allocation_id: allocationId, deleted_at: null },
       });
       if (
-        !transfers.length ||
+        (!transfers.length && !history.amount.isZero()) ||
         transfers.some((t) => !t.from_transaction_id || !t.to_transaction_id)
       )
         throw new ConflictException('Allocation records are unavailable');
@@ -408,12 +434,13 @@ export class AllocationJobService {
         const assertHistoryAvailable = async () => {
           const history = await tx.money_allocations.findUnique({
             where: { id: job.allocation_id! },
-            select: { deleted_at: true },
+            select: { deleted_at: true, amount: true },
           });
           if (!history || history.deleted_at)
             throw new ConflictException('Allocation history is unavailable');
+          return history;
         };
-        await assertHistoryAvailable();
+        const history = await assertHistoryAvailable();
         const transfers = await tx.transfers.findMany({
           where: {
             allocation_id: job.allocation_id,
@@ -422,6 +449,7 @@ export class AllocationJobService {
         });
         if (
           !transfers.length &&
+          !history.amount.isZero() &&
           (job.destinations.length === 0 ||
             job.destinations.some((item) => item.state === 'completed'))
         )
@@ -484,11 +512,11 @@ export class AllocationJobService {
             where: { id: { in: transfers.map((row) => row.id) } },
             data: { deleted_at: now, updated_at: now },
           });
-          await tx.allocation_job_destinations.updateMany({
-            where: { job_id: id, state: 'completed' },
-            data: { state: 'reversed' },
-          });
         }
+        await tx.allocation_job_destinations.updateMany({
+          where: { job_id: id, state: 'completed' },
+          data: { state: 'reversed' },
+        });
         await tx.money_allocations.update({
           where: { id: job.allocation_id },
           data: { deleted_at: new Date(), updated_at: new Date() },

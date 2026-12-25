@@ -16,8 +16,16 @@ import {
 import { AllocationDestinationDto } from './dto/allocation-destination.dto';
 import { CreateAllocationDto } from './dto/create-allocation.dto';
 import { UpdateAllocationDto } from './dto/update-allocation.dto';
+import { activeEditStates } from './job/allocation-edit-job-state';
 
 const allocationInclude = {
+  edit_jobs: {
+    where: {
+      state: { in: [...activeEditStates] },
+    },
+    select: { id: true, state: true },
+    take: 1,
+  },
   job: { select: { id: true, state: true, amount: true } },
   wallets_money_allocations_source_wallet_idTowallets: {
     select: { id: true, name: true },
@@ -26,6 +34,7 @@ const allocationInclude = {
     where: { deleted_at: null },
     orderBy: { created_at: 'asc' },
     include: {
+      wallets_transfers_from_wallet_idTowallets: { select: { name: true } },
       wallets_transfers_to_wallet_idTowallets: {
         select: { id: true, name: true },
       },
@@ -39,6 +48,7 @@ type AllocationRecord = Prisma.money_allocationsGetPayload<{
 
 interface AllocationDestinationValues {
   wallet_id: string;
+  source_wallet_id?: string;
   amount: Prisma.Decimal;
 }
 
@@ -49,6 +59,14 @@ interface AllocationValues {
   note: string | null;
   destinations: AllocationDestinationValues[];
 }
+
+type AllocationDestinationInput = Omit<AllocationDestinationDto, 'amount'> & {
+  amount: Prisma.Decimal.Value;
+};
+type AllocationInput = Omit<CreateAllocationDto, 'amount' | 'destinations'> & {
+  amount: Prisma.Decimal.Value;
+  destinations: AllocationDestinationInput[];
+};
 
 interface CreateTiming {
   stages: Array<{ name: string; ms: number }>;
@@ -90,6 +108,9 @@ export class AllocationService {
         const walletIds = [
           values.source_wallet_id,
           ...values.destinations.map((destination) => destination.wallet_id),
+          ...values.destinations.flatMap((d) =>
+            d.source_wallet_id ? [d.source_wallet_id] : [],
+          ),
         ];
         await measure(timing, 'wallet_lock', () =>
           lockWalletsForBalanceWrite(tx, userId, walletIds),
@@ -130,6 +151,7 @@ export class AllocationService {
         NOT: {
           job: { is: { state: 'cancelled_remaining' } },
           transfers: { none: { deleted_at: null } },
+          edit_jobs: { none: {} },
         },
       },
       include: allocationInclude,
@@ -150,6 +172,8 @@ export class AllocationService {
       await this.lockHistoryJob(tx, userId, id);
       await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      if (existing.edit_jobs?.length)
+        throw new ConflictException('Allocation edit is still running');
       if (
         existing.job &&
         (!['completed', 'cancelled_remaining'].includes(existing.job.state) ||
@@ -233,6 +257,8 @@ export class AllocationService {
       await this.lockHistoryJob(tx, userId, id);
       await this.lockAllocation(tx, userId, id);
       const existing = await this.findAllocationRecord(tx, userId, id);
+      if (existing.edit_jobs?.length)
+        throw new ConflictException('Allocation edit is still running');
       if (existing.job)
         throw new ConflictException('Reverse this allocation through its job');
       await lockWalletsForBalanceWrite(
@@ -370,7 +396,7 @@ export class AllocationService {
   ) {
     for (const [index, destination] of values.destinations.entries()) {
       const transferValues: TransferValues = {
-        from_wallet_id: values.source_wallet_id,
+        from_wallet_id: destination.source_wallet_id ?? values.source_wallet_id,
         to_wallet_id: destination.wallet_id,
         amount: destination.amount,
         transfer_date: values.allocation_date,
@@ -521,7 +547,7 @@ export class AllocationService {
     }
   }
 
-  toCreateValues(dto: CreateAllocationDto): AllocationValues {
+  toCreateValues(dto: AllocationInput): AllocationValues {
     return this.validateValues({
       source_wallet_id: dto.source_wallet_id,
       amount: new Prisma.Decimal(dto.amount),
@@ -555,9 +581,12 @@ export class AllocationService {
     });
   }
 
-  private toDestinationValues(destinations: AllocationDestinationDto[]) {
+  private toDestinationValues(destinations: AllocationDestinationInput[]) {
     return destinations.map((destination) => ({
       wallet_id: destination.wallet_id,
+      ...(destination.source_wallet_id
+        ? { source_wallet_id: destination.source_wallet_id }
+        : {}),
       amount: new Prisma.Decimal(destination.amount),
     }));
   }
@@ -574,7 +603,10 @@ export class AllocationService {
     const destinationIds = new Set<string>();
     const destinationTotal = values.destinations.reduce(
       (total, destination) => {
-        if (destination.wallet_id === values.source_wallet_id) {
+        if (
+          destination.wallet_id ===
+          (destination.source_wallet_id ?? values.source_wallet_id)
+        ) {
           throw new BadRequestException(
             'Source wallet cannot also be a destination wallet',
           );
@@ -672,6 +704,8 @@ export class AllocationService {
         : allocation.amount.toString(),
       job_id: allocation.job?.id,
       job_state: allocation.job?.state,
+      edit_job_id: allocation.edit_jobs?.[0]?.id,
+      edit_job_state: allocation.edit_jobs?.[0]?.state,
       planned_amount: allocation.job?.amount.toString(),
       allocation_date: allocation.allocation_date,
       note: allocation.note,
@@ -680,6 +714,9 @@ export class AllocationService {
       destinations: allocation.transfers.map((transfer) => ({
         transfer_id: transfer.id,
         wallet_id: transfer.to_wallet_id,
+        source_wallet_id: transfer.from_wallet_id,
+        source_wallet_name:
+          transfer.wallets_transfers_from_wallet_idTowallets?.name,
         wallet_name: transfer.wallets_transfers_to_wallet_idTowallets.name,
         amount: transfer.amount.toString(),
       })),

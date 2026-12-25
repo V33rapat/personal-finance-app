@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { AllocationJobService } from './allocation-job.service';
+import { AllocationEditJobService } from './allocation-edit-job.service';
 
 @Injectable()
 export class AllocationJobProcessor implements OnModuleDestroy {
@@ -9,7 +10,10 @@ export class AllocationJobProcessor implements OnModuleDestroy {
   private timer?: ReturnType<typeof setTimeout>;
   private active?: Promise<void>;
 
-  constructor(private readonly jobs: AllocationJobService) {}
+  constructor(
+    private readonly jobs: AllocationJobService,
+    private readonly edits?: AllocationEditJobService,
+  ) {}
 
   start() {
     if (this.running || this.stopping) return;
@@ -27,7 +31,8 @@ export class AllocationJobProcessor implements OnModuleDestroy {
   private async poll() {
     try {
       const processed = await this.jobs.processNext();
-      this.schedule(processed ? 0 : 1000);
+      const edited = await this.edits?.processNext();
+      this.schedule(processed || edited ? 0 : 1000);
     } catch {
       this.logger.warn('Allocation queue unavailable; polling again');
       this.schedule(3000);
