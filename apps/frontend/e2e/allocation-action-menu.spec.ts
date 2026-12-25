@@ -61,6 +61,9 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
     await expect(editConfirmation).toBeVisible();
     await editConfirmation.getByRole("button", { name: "บันทึกการแก้ไข" }).click();
     await expect(editDialog).toBeHidden();
+    const editProgress = page.getByRole("dialog", { name: "แก้ไขสำเร็จ" });
+    await expect(editProgress.getByText("2/2 กระเป๋า")).toBeVisible({ timeout: 20000 });
+    await editProgress.getByRole("button", { name: "เสร็จสิ้น" }).click();
 
     const editedRow = page
       .getByTestId("allocation-history-row")
@@ -141,6 +144,53 @@ test("edits, duplicates, and deletes an allocation from its action menu", async 
     await deleteConfirmation.getByRole("button", { name: "ลบการจัดสรร", exact: true }).click();
     expect((await legacyDeletionAccepted).status()).toBe(202);
     await expect(editedRow).toHaveCount(0);
+  } finally {
+    if (fixture) await cleanupAllocationActionFixtures(page, fixture.marker);
+  }
+});
+
+test("reopens a failed edit and restores the original allocation when leaving", async ({ page }) => {
+  const marker = `E2E allocation edit recovery ${Date.now()}`;
+  let fixture: Awaited<ReturnType<typeof createAllocationActionFixture>> | null = null;
+  try {
+    await page.goto("/allocation");
+    const announcementClose = page.getByRole("button", { name: "ปิดประกาศ" });
+    if (await announcementClose.isVisible()) await announcementClose.click();
+    fixture = await createAllocationActionFixture(page, marker);
+    const balance = await page.evaluate(async (id) => {
+      const response = await fetch("/api/wallet");
+      const wallets = await response.json() as { id: string; balance: string }[];
+      return Number(wallets.find(wallet => wallet.id === id)?.balance);
+    }, fixture.sourceWalletId);
+    const amount = Math.floor(balance * 0.75);
+    expect(amount).toBeGreaterThan(10);
+    await page.reload();
+    const row = page.getByTestId("allocation-history-row").filter({ hasText: fixture.originalNote });
+    await row.locator("button[aria-haspopup='menu']").click();
+    await page.getByRole("menuitem", { name: "แก้ไขการจัดสรรเงิน" }).click();
+    const editor = page.getByRole("dialog", { name: "แก้ไขการจัดสรรเงิน" });
+    await editor.locator("#allocation-editor-amount").fill(String(amount * 2));
+    await editor.locator("#allocation-editor-destination-amount-0").fill(String(amount));
+    await editor.locator("#allocation-editor-destination-amount-1").fill(String(amount));
+    await editor.getByRole("button", { name: "บันทึกการแก้ไข" }).click();
+    await page.getByRole("dialog", { name: "ยืนยันการแก้ไข?" }).getByRole("button", { name: "บันทึกการแก้ไข" }).click();
+    const failed = page.getByRole("dialog", { name: "หยุดชั่วคราว" });
+    await expect(failed.getByText("1/2 กระเป๋า")).toBeVisible({ timeout: 20000 });
+    await expect(failed.getByRole("button", { name: "ทำต่อ" })).toBeEnabled();
+    await page.reload();
+    await expect(failed.getByText("1/2 กระเป๋า")).toBeVisible({ timeout: 20000 });
+    await page.keyboard.press("Escape");
+    await failed.getByRole("button", { name: "ยืนยัน", exact: true }).click();
+    const reversed = page.getByRole("dialog", { name: "คืนค่ารายการเดิมสำเร็จ" });
+    await expect(reversed).toBeVisible({ timeout: 20000 });
+    await reversed.getByRole("button", { name: "เสร็จสิ้น" }).click();
+    await expect(row.locator("button[aria-haspopup='menu']")).toBeVisible();
+    const restored = await page.evaluate(async note => {
+      const response = await fetch("/api/allocation");
+      const data = await response.json() as { note: string; amount: string }[];
+      return data.find(item => item.note === note)?.amount;
+    }, fixture.originalNote);
+    expect(restored).toBe("10");
   } finally {
     if (fixture) await cleanupAllocationActionFixtures(page, fixture.marker);
   }
