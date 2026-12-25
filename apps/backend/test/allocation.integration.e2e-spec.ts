@@ -8,6 +8,7 @@ import {
 import { PrismaClient } from '@prisma/client';
 import { AllocationService } from '../src/allocation/allocation.service';
 import { AllocationJobService } from '../src/allocation/job/allocation-job.service';
+import { AllocationEditJobService } from '../src/allocation/job/allocation-edit-job.service';
 import { claimAllocationJob } from '../src/allocation/job/allocation-job-lease';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { TransferService } from '../src/transfer/transfer.service';
@@ -107,6 +108,12 @@ integration('allocation integration (dedicated local database)', () => {
       select: { id: true },
     });
     const ids = wallets.map((wallet) => wallet.id);
+    await prisma.allocation_edit_job_steps.deleteMany({
+      where: { job: { user_id: userId } },
+    });
+    await prisma.allocation_edit_jobs.deleteMany({
+      where: { user_id: userId },
+    });
     await prisma.allocation_job_destinations.deleteMany({
       where: { job: { user_id: userId } },
     });
@@ -205,6 +212,366 @@ integration('allocation integration (dedicated local database)', () => {
         .map((wallet_id) => ({ wallet_id, amount })),
     };
   }
+
+  it('commits edit steps individually, fails on insufficient funds, resumes without duplicate transfers and finalizes metadata', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(2, 20));
+    const dto = {
+      ...values(2, 60),
+      expected_updated_at: history.updated_at.toISOString(),
+      note: 'edited',
+    };
+    const key = randomUUID();
+    const result = await edits.start(userId, history.id, key, dto);
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    const id = result.editJobId;
+    expect(await edits.start(userId, history.id, key, dto)).toEqual({
+      editJobId: id,
+    });
+    await edits.processNext();
+    await edits.processNext();
+    expect((await edits.get(userId, id)).state).toBe('failed');
+    const partial = await allocation.findOne(userId, history.id);
+    expect(partial.amount).toBe('80');
+    expect(partial.note).toBeNull();
+    await prisma.wallets.update({
+      where: { id: sourceId },
+      data: { balance: { increment: 20 } },
+    });
+    await edits.command(userId, id, 'resume');
+    await edits.processNext();
+    await edits.processNext();
+    expect((await edits.get(userId, id)).state).toBe('completed');
+    expect(await allocation.findOne(userId, history.id)).toMatchObject({
+      amount: '120',
+      note: 'edited',
+    });
+    expect(
+      await prisma.transfers.count({
+        where: { allocation_id: history.id, deleted_at: null },
+      }),
+    ).toBe(2);
+  });
+
+  it('restores the original transfer identities and balances on edit rollback', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(2, 20));
+    const result = await edits.start(userId, history.id, randomUUID(), {
+      ...values(2, 30),
+      expected_updated_at: history.updated_at.toISOString(),
+    });
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    await edits.processNext();
+    await edits.command(userId, result.editJobId, 'reverse_all');
+    await edits.processNext();
+    expect((await edits.get(userId, result.editJobId)).state).toBe('reversed');
+    const restored = await allocation.findOne(userId, history.id);
+    expect(restored.destinations.map((d) => d.transfer_id).sort()).toEqual(
+      history.destinations.map((d) => d.transfer_id).sort(),
+    );
+    expect(restored.amount).toBe('40');
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: sourceId } })
+      ).balance.toString(),
+    ).toBe('60');
+  });
+
+  it('releases money first, permits a negative destination and cancels only remaining edit steps', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(2, 20));
+    await prisma.wallets.update({
+      where: { id: destinations[0] },
+      data: { balance: 0 },
+    });
+    const result = await edits.start(userId, history.id, randomUUID(), {
+      ...values(2),
+      amount: 50,
+      destinations: [
+        { wallet_id: destinations[0], amount: 10 },
+        { wallet_id: destinations[1], amount: 40 },
+      ],
+      expected_updated_at: history.updated_at.toISOString(),
+    });
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    await edits.processNext();
+    await edits.command(userId, result.editJobId, 'cancel_remaining');
+    expect((await edits.get(userId, result.editJobId)).state).toBe(
+      'cancelled_remaining',
+    );
+    expect((await allocation.findOne(userId, history.id)).amount).toBe('30');
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({
+          where: { id: destinations[0] },
+        })
+      ).balance.toString(),
+    ).toBe('-10');
+  });
+
+  it('keeps mixed sources after partial cancellation and duplicates from the actual sources', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(2, 10));
+    const newSource = destinations[9];
+    await prisma.wallets.update({
+      where: { id: newSource },
+      data: { balance: 100 },
+    });
+    const result = await edits.start(userId, history.id, randomUUID(), {
+      ...values(2, 10),
+      source_wallet_id: newSource,
+      expected_updated_at: history.updated_at.toISOString(),
+    });
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    await edits.processNext();
+    await edits.command(userId, result.editJobId, 'cancel_remaining');
+    const partial = await allocation.findOne(userId, history.id);
+    expect(
+      new Set(partial.destinations.map((d) => d.source_wallet_id)),
+    ).toEqual(new Set([sourceId, newSource]));
+    const { jobId } = await jobs.start(userId, randomUUID(), {
+      ...values(2, 10),
+      destinations: partial.destinations.map((d) => ({
+        wallet_id: d.wallet_id,
+        source_wallet_id: d.source_wallet_id,
+        amount: Number(d.amount),
+      })),
+    });
+    await jobs.processNext();
+    await jobs.processNext();
+    expect((await jobs.get(userId, jobId)).state).toBe('completed');
+    const duplicate = await prisma.allocation_jobs.findUniqueOrThrow({
+      where: { id: jobId },
+      include: { allocation: { include: { transfers: true } } },
+    });
+    expect(
+      new Set(duplicate.allocation?.transfers.map((t) => t.from_wallet_id)),
+    ).toEqual(new Set([sourceId, newSource]));
+  });
+
+  it('keeps zero history visible after removing the last original destination, then permits deletion', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(1));
+    const result = await edits.start(userId, history.id, randomUUID(), {
+      ...values(1),
+      destinations: [{ wallet_id: destinations[1], amount: 10 }],
+      expected_updated_at: history.updated_at.toISOString(),
+    });
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    await edits.processNext();
+    await edits.command(userId, result.editJobId, 'cancel_remaining');
+    expect((await allocation.findAll(userId))[0]).toMatchObject({
+      id: history.id,
+      amount: '0',
+      destinations: [],
+    });
+    const deletion = await jobs.deleteHistory(userId, history.id);
+    await jobs.processNext();
+    expect((await jobs.get(userId, deletion.jobId)).state).toBe('reversed');
+    expect(await allocation.findAll(userId)).toEqual([]);
+  });
+
+  it('protects active edit wallets and history, reclaims a lease, and verifies parent balances', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const jobs = new AllocationJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const walletService = new WalletService(prisma as PrismaService);
+    const parent = await prisma.wallets.create({
+      data: { user_id: userId, name: 'Parent', balance: 100 },
+    });
+    await prisma.wallets.updateMany({
+      where: { id: { in: [sourceId, ...destinations.slice(0, 2)] } },
+      data: { parent_wallet_id: parent.id },
+    });
+    await prisma.transactions.create({
+      data: {
+        wallet_id: sourceId,
+        name: 'Initial funding',
+        type: 'income',
+        amount: 100,
+        transaction_date: new Date('2026-01-01'),
+      },
+    });
+    const history = await allocation.create(userId, values(2, 10));
+    const dto = {
+      ...values(2, 20),
+      expected_updated_at: history.updated_at.toISOString(),
+    };
+    const key = randomUUID();
+    const [first, second] = await Promise.all([
+      edits.start(userId, history.id, key, dto),
+      edits.start(userId, history.id, key, dto),
+    ]);
+    if (!('editJobId' in first)) throw new Error('Expected edit job');
+    expect(second).toEqual(first);
+    await expect(
+      edits.get(randomUUID(), first.editJobId),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(jobs.deleteHistory(userId, history.id)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await expect(
+      walletService.delete(userId, parent.id),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      walletService.delete(userId, destinations[0]),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      edits.start(userId, history.id, randomUUID(), dto),
+    ).rejects.toBeInstanceOf(ConflictException);
+    const claimed = await claimAllocationJob(prisma, true);
+    expect(claimed?.id).toBe(first.editJobId);
+    await prisma.allocation_edit_jobs.update({
+      where: { id: first.editJobId },
+      data: { lease_expires_at: new Date(0) },
+    });
+    await edits.processNext();
+    await edits.processNext();
+    await edits.processNext();
+    expect((await edits.get(userId, first.editJobId)).state).toBe('completed');
+    expect((await auditWalletBalances(observer, userId)).mismatched).toBe(0);
+    expect(
+      (
+        await prisma.wallets.findUniqueOrThrow({ where: { id: parent.id } })
+      ).balance.toString(),
+    ).toBe('100');
+  });
+
+  it('rolls back an entire reversal on missing ledger state and allows retry after repair', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(2, 10));
+    const result = await edits.start(userId, history.id, randomUUID(), {
+      ...values(2, 20),
+      expected_updated_at: history.updated_at.toISOString(),
+    });
+    if (!('editJobId' in result)) throw new Error('Expected edit job');
+    await edits.processNext();
+    const old = await prisma.transfers.findUniqueOrThrow({
+      where: { id: history.destinations[0].transfer_id },
+    });
+    await prisma.transactions.update({
+      where: { id: old.from_transaction_id! },
+      data: { deleted_at: null },
+    });
+    const before = await prisma.wallets.findMany({
+      where: { user_id: userId },
+      orderBy: { id: 'asc' },
+      select: { id: true, balance: true },
+    });
+    await edits.command(userId, result.editJobId, 'reverse_all');
+    await edits.processNext();
+    expect((await edits.get(userId, result.editJobId)).state).toBe(
+      'reversal_failed',
+    );
+    expect(
+      await prisma.wallets.findMany({
+        where: { user_id: userId },
+        orderBy: { id: 'asc' },
+        select: { id: true, balance: true },
+      }),
+    ).toEqual(before);
+    await prisma.transactions.update({
+      where: { id: old.from_transaction_id! },
+      data: { deleted_at: old.deleted_at },
+    });
+    await edits.command(userId, result.editJobId, 'reverse_all');
+    await edits.processNext();
+    expect((await edits.get(userId, result.editJobId)).state).toBe('reversed');
+  });
+
+  it('keeps metadata-only changes synchronous and idempotent', async () => {
+    const edits = new AllocationEditJobService(
+      prisma as PrismaService,
+      allocation,
+      transfer,
+    );
+    const history = await allocation.create(userId, values(1));
+    const dto = {
+      note: 'metadata only',
+      expected_updated_at: history.updated_at.toISOString(),
+    };
+    const key = randomUUID();
+    const result = await edits.start(userId, history.id, key, dto);
+    expect(result).toMatchObject({
+      note: 'metadata only',
+      destinations: history.destinations,
+    });
+    expect(await edits.start(userId, history.id, key, dto)).toEqual(result);
+    expect(await edits.processNext()).toBe(false);
+  });
+
+  it.each([1, 4, 10])(
+    'processes %i edit destinations with separate transactions',
+    async (count) => {
+      const edits = new AllocationEditJobService(
+        prisma as PrismaService,
+        allocation,
+        transfer,
+      );
+      const history = await allocation.create(userId, values(count, 2));
+      const result = await edits.start(userId, history.id, randomUUID(), {
+        ...values(count, 3),
+        expected_updated_at: history.updated_at.toISOString(),
+      });
+      if (!('editJobId' in result)) throw new Error('Expected edit job');
+      const times: number[] = [];
+      for (let i = 0; i <= count; i++) {
+        const start = performance.now();
+        await edits.processNext();
+        times.push(Math.round(performance.now() - start));
+      }
+      expect((await edits.get(userId, result.editJobId)).state).toBe(
+        'completed',
+      );
+      expect((await allocation.findOne(userId, history.id)).amount).toBe(
+        String(count * 3),
+      );
+      console.log(
+        `Edit destinations=${count} totalMs=${times.reduce((a, b) => a + b, 0)} maxStepMs=${Math.max(...times)}`,
+      );
+    },
+  );
 
   it('stops midway and resumes once without duplicating committed transfers', async () => {
     const jobs = new AllocationJobService(

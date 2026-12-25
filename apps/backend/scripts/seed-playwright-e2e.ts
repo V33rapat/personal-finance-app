@@ -61,6 +61,14 @@ async function resetUserData(userId: string) {
   });
   await prisma.spending_plans.deleteMany({ where: { user_id: userId } });
   await prisma.spending_budgets.deleteMany({ where: { user_id: userId } });
+  await prisma.allocation_edit_job_steps.deleteMany({
+    where: { job: { user_id: userId } },
+  });
+  await prisma.allocation_edit_jobs.deleteMany({ where: { user_id: userId } });
+  await prisma.allocation_job_destinations.deleteMany({
+    where: { job: { user_id: userId } },
+  });
+  await prisma.allocation_jobs.deleteMany({ where: { user_id: userId } });
 
   if (walletIds.length > 0) {
     await prisma.transfers.deleteMany({
