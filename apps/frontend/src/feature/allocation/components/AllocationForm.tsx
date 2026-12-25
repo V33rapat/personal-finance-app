@@ -106,7 +106,7 @@ export default function AllocationForm({
     value: AllocationFormValues[Key]
   ) => {
     setHasInteracted(true);
-    setValues((current) => ({ ...current, [key]: value }));
+    setValues((current) => ({ ...current, [key]: value, ...(key === "source_wallet_id" ? { destinations: current.destinations.map(d => ({ ...d, source_wallet_id: undefined })) } : {}) }));
   };
 
   const updateDestination = (
@@ -150,7 +150,7 @@ export default function AllocationForm({
 
     return eligibleWallets.filter(
       (wallet) =>
-        wallet.id !== values.source_wallet_id &&
+        wallet.id !== (values.destinations[index]?.source_wallet_id ?? values.source_wallet_id) &&
         (!selectedOtherWalletIds.has(wallet.id) || wallet.id === selectedWalletId)
     );
   };
@@ -338,6 +338,12 @@ export default function AllocationForm({
 
               return (
                 <div key={index} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/30 sm:grid-cols-[minmax(0,1fr)_132px_auto] sm:items-start">
+                  {destination.source_wallet_id && <label className="sm:col-span-3 flex flex-col gap-1 text-sm">
+                    กระเป๋าต้นทางของรายการนี้
+                    <select className="rounded-md border border-slate-300 bg-transparent p-2 dark:border-slate-700" value={destination.source_wallet_id} disabled={isSaving} onChange={event => updateDestination(index, "source_wallet_id", event.target.value)}>
+                      {eligibleWallets.filter(w => w.id !== destination.wallet_id).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                  </label>}
                   <div className="flex min-w-0 flex-col gap-1.5">
                     <label
                       id={`${idPrefix}-destination-label-${index}`}

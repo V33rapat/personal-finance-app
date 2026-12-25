@@ -68,4 +68,20 @@ describe("allocation form value helpers", () => {
       vi.useRealTimers();
     }
   });
+
+  it("preserves each non-default source when editing or duplicating a mixed allocation", () => {
+    const mixed = {
+      ...allocation,
+      destinations: allocation.destinations.map((destination, index) => ({
+        ...destination,
+        source_wallet_id: index === 0 ? allocation.source_wallet_id : "wallet-other-source",
+      })),
+    };
+    const expected = [
+      { wallet_id: "wallet-saving", amount: "200.00" },
+      { wallet_id: "wallet-travel", amount: "100.00", source_wallet_id: "wallet-other-source" },
+    ];
+    expect(getAllocationFormValues(mixed).destinations).toEqual(expected);
+    expect(getAllocationDuplicateValues(mixed).destinations).toEqual(expected);
+  });
 });

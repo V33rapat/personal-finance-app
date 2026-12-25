@@ -135,12 +135,13 @@ export function getAllocationValidationErrors(
 
   for (const destination of values.destinations) {
     const destinationAmountCents = toMoneyCents(destination.amount);
+    if (destination.source_wallet_id && !eligibleWalletIds.has(destination.source_wallet_id)) errors.sourceWallet = TH_TEXT.allocation.walletUnavailable;
 
     if (!destination.wallet_id) {
       errors.destinationWallet ??= TH_TEXT.allocation.destinationRequired;
     } else if (!eligibleWalletIds.has(destination.wallet_id)) {
       errors.destinationWallet ??= TH_TEXT.allocation.walletUnavailable;
-    } else if (destination.wallet_id === values.source_wallet_id) {
+    } else if (destination.wallet_id === (destination.source_wallet_id ?? values.source_wallet_id)) {
       errors.destinationWallet ??= TH_TEXT.allocation.sameWallet;
     } else if (destinationIds.has(destination.wallet_id)) {
       errors.destinationWallet ??= TH_TEXT.allocation.destinationDuplicate;
@@ -167,7 +168,7 @@ export function getAllocationValidationErrors(
     errors.remaining = TH_TEXT.allocation.remainingMustBeZero;
   }
 
-  if (!errors.sourceWallet && !errors.amount) {
+  if (!errors.sourceWallet && !errors.amount && !existing && !values.destinations.some(d => d.source_wallet_id)) {
     const availableSourceCents = getAvailableSourceCents(
       sourceWallet,
       values.source_wallet_id,
