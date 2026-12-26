@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useId } from "react";
+import { createPortal } from "react-dom";
 import { DayPicker } from "react-day-picker";
 import { th } from "date-fns/locale";
 import { CalendarDays } from "lucide-react";
@@ -128,7 +129,11 @@ export default function DateField({
     if (!isCalendarOpen) return;
 
     const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        !rootRef.current?.contains(target) &&
+        !calendarRef.current?.contains(target)
+      ) {
         setIsCalendarOpen(false);
       }
     };
@@ -323,35 +328,37 @@ export default function DateField({
           {displayedError}
         </p>
       )}
-      {isCalendarOpen && (
-        <div
-          ref={calendarRef}
-          role="dialog"
-          aria-label={`${TH_TEXT.common.selectDateFromCalendar}${label ? `: ${label}` : ""}`}
-          className="fixed z-40 w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900"
-        >
-          <DayPicker
-            mode="single"
-            locale={th}
-            weekStartsOn={1}
-            selected={selectedDate}
-            month={calendarMonth}
-            onMonthChange={setCalendarMonth}
-            onSelect={selectCalendarDate}
-            disabled={disabledDates}
-            startMonth={minDate}
-            endMonth={maxDate}
-            showOutsideDays
-            labels={{
-              labelPrevious: () => TH_TEXT.common.previousMonth,
-              labelNext: () => TH_TEXT.common.nextMonth,
-              labelDayButton: (date) =>
-                `${TH_TEXT.common.selectDateFromCalendar}: ${formatDisplayDate(fromLocalCalendarDate(date))}`,
-            }}
-            className="dashboard-day-picker mx-auto"
-          />
-        </div>
-      )}
+      {isCalendarOpen &&
+        createPortal(
+          <div
+            ref={calendarRef}
+            role="dialog"
+            aria-label={`${TH_TEXT.common.selectDateFromCalendar}${label ? `: ${label}` : ""}`}
+            className="fixed z-[75] w-[min(21rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            <DayPicker
+              mode="single"
+              locale={th}
+              weekStartsOn={1}
+              selected={selectedDate}
+              month={calendarMonth}
+              onMonthChange={setCalendarMonth}
+              onSelect={selectCalendarDate}
+              disabled={disabledDates}
+              startMonth={minDate}
+              endMonth={maxDate}
+              showOutsideDays
+              labels={{
+                labelPrevious: () => TH_TEXT.common.previousMonth,
+                labelNext: () => TH_TEXT.common.nextMonth,
+                labelDayButton: (date) =>
+                  `${TH_TEXT.common.selectDateFromCalendar}: ${formatDisplayDate(fromLocalCalendarDate(date))}`,
+              }}
+              className="dashboard-day-picker mx-auto"
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
