@@ -22,8 +22,10 @@ export default function AllocationEditConfirmation({ allocation, values, wallets
   const dialog = useRef<HTMLDivElement>(null);
   const cancelRef = useRef(onCancel);
   const savingRef = useRef(isSaving);
-  cancelRef.current = onCancel;
-  savingRef.current = isSaving;
+  useEffect(() => {
+    cancelRef.current = onCancel;
+    savingRef.current = isSaving;
+  }, [isSaving, onCancel]);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.querySelector<HTMLButtonElement>("button")?.focus();
