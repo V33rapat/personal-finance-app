@@ -14,6 +14,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../../auth/types/authenticated-request';
 import { CreateAllocationDto } from '../dto/create-allocation.dto';
 import { AllocationJobService } from './allocation-job.service';
+import { AllocationEditJobService } from './allocation-edit-job.service';
 
 @Controller('allocation-jobs')
 @UseGuards(JwtAuthGuard)
@@ -65,5 +66,39 @@ export class AllocationJobController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.jobs.command(req.user.sub, id, 'reverse_all');
+  }
+}
+
+@Controller('allocation-edit-jobs')
+@UseGuards(JwtAuthGuard)
+export class AllocationEditJobController {
+  constructor(private readonly edits: AllocationEditJobService) {}
+  @Get(':id')
+  get(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.edits.get(req.user.sub, id);
+  }
+  @Post(':id/resume')
+  resume(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.edits.command(req.user.sub, id, 'resume');
+  }
+  @Post(':id/cancel-remaining')
+  cancel(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.edits.command(req.user.sub, id, 'cancel_remaining');
+  }
+  @Post(':id/reverse-all')
+  reverse(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.edits.command(req.user.sub, id, 'reverse_all');
   }
 }

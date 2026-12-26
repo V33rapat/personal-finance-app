@@ -12,6 +12,7 @@ export function getAllocationFormValues(
     note: allocation.note,
     destinations: allocation.destinations.map((destination) => ({
       wallet_id: destination.wallet_id,
+      ...(destination.source_wallet_id && destination.source_wallet_id !== allocation.source_wallet_id ? { source_wallet_id: destination.source_wallet_id } : {}),
       amount: destination.amount,
     })),
   };

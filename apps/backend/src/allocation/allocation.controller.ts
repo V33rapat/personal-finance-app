@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -17,6 +18,8 @@ import { CreateAllocationDto } from './dto/create-allocation.dto';
 import { UpdateAllocationDto } from './dto/update-allocation.dto';
 import { AllocationService } from './allocation.service';
 import { AllocationJobService } from './job/allocation-job.service';
+import { AllocationEditJobService } from './job/allocation-edit-job.service';
+import type { Response } from 'express';
 
 @Controller('allocation')
 @UseGuards(JwtAuthGuard)
@@ -24,6 +27,7 @@ export class AllocationController {
   constructor(
     private readonly allocationService: AllocationService,
     private readonly jobs: AllocationJobService,
+    private readonly edits: AllocationEditJobService,
   ) {}
 
   @Post()
@@ -42,12 +46,16 @@ export class AllocationController {
   }
 
   @Patch(':id')
-  update(
+  async update(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
     @Body() dto: UpdateAllocationDto,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return this.allocationService.update(req.user.sub, id, dto);
+    const result = await this.edits.start(req.user.sub, id, key, dto);
+    if ('editJobId' in result) res.status(202);
+    return result;
   }
 
   @Delete(':id')

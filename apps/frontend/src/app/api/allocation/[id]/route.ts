@@ -55,6 +55,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
+        "Idempotency-Key": request.headers.get("idempotency-key") ?? "",
         ...authHeader,
       },
       body: JSON.stringify({ ...toBackendAllocationBody(body), expected_updated_at: body.expected_updated_at }),

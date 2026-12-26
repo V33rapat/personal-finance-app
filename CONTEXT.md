@@ -229,8 +229,14 @@ An additional cost associated with a Transfer.
 _Avoid_: Expense category, service charge transaction
 
 **Money Allocation**:
-A grouped movement of an existing Amount from one Source Wallet to one or more Destination Wallets. Its related Transfers are managed together as one financial action.
+A grouped movement of an existing Amount to one or more Destination Wallets. Its related Transfers are managed together as one financial action. New allocations normally have one Source Wallet, but a partially cancelled edit may retain different sources per destination. Edit and duplicate preserve the actual source of each destination unless the user chooses a common source.
 _Avoid_: Income, recurring transfer, individual transfer
+
+**Allocation Edit Job**:
+A durable attempt to change an existing Money Allocation. Amount and source changes commit one destination at a time, with reductions/removals first, then new debits. Each step atomically adjusts wallet and parent balances and replaces the paired ledger records. Only a net debit of the new source requires sufficient funds; destination reductions and rollback may result in negative balances. Metadata remains unchanged until all steps succeed. A failed step can be resumed without repeating completed steps.
+
+**Allocation Edit Cancellation**:
+Cancelling remaining steps keeps committed changes and original metadata; a zero-amount history remains visible and can be edited or deleted, but not duplicated. Reversing all edit steps restores the original allocation and original transfer identities, without deleting the allocation. Active jobs block edit/delete of that allocation and deletion of affected wallets. Closing or losing the browser does not cancel the durable job; unfinished edits reopen when returning to the page. The explicit exit action requires confirmation of full rollback.
 
 ### Release Communications
 

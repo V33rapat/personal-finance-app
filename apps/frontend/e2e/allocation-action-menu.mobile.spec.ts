@@ -49,6 +49,23 @@ test("allocation action menu and editor fit on a mobile viewport", async ({ page
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(row.locator("button[aria-haspopup='menu']")).toBeFocused();
+
+    await row.locator("button[aria-haspopup='menu']").click();
+    await page.getByRole("menuitem", { name: "แก้ไขการจัดสรรเงิน" }).click();
+    await dialog.locator("#allocation-editor-amount").fill("12");
+    await dialog.locator("#allocation-editor-destination-amount-0").fill("6");
+    await dialog.locator("#allocation-editor-destination-amount-1").fill("6");
+    await dialog.getByRole("button", { name: "บันทึกการแก้ไข" }).click();
+    await page.getByRole("dialog", { name: "ยืนยันการแก้ไข?" }).getByRole("button", { name: "บันทึกการแก้ไข" }).click();
+    const progress = page.getByRole("dialog", { name: "แก้ไขสำเร็จ" });
+    await expect(progress.getByText("2/2 กระเป๋า")).toBeVisible({ timeout: 20000 });
+    const progressBox = await progress.boundingBox();
+    expect(progressBox).not.toBeNull();
+    expect(progressBox!.x).toBeGreaterThanOrEqual(0);
+    expect(progressBox!.y).toBeGreaterThanOrEqual(0);
+    expect(progressBox!.x + progressBox!.width).toBeLessThanOrEqual(viewport!.width);
+    expect(progressBox!.y + progressBox!.height).toBeLessThanOrEqual(viewport!.height);
+    await progress.getByRole("button", { name: "เสร็จสิ้น" }).click();
   } finally {
     if (fixture) await cleanupAllocationActionFixtures(page, fixture.marker);
   }

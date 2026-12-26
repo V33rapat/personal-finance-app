@@ -284,25 +284,27 @@ model transactions {
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model transfers {
-  id                                                       String             @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  allocation_id                                            String?            @db.Uuid
-  from_wallet_id                                           String             @db.Uuid
-  to_wallet_id                                             String             @db.Uuid
-  from_transaction_id                                      String?            @unique @db.Uuid
-  to_transaction_id                                        String?            @unique @db.Uuid
-  amount                                                   Decimal            @db.Decimal(20, 2)
-  fee                                                      Decimal            @default(0.00) @db.Decimal(20, 2)
+  id                                                       String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  allocation_id                                            String?                      @db.Uuid
+  from_wallet_id                                           String                       @db.Uuid
+  to_wallet_id                                             String                       @db.Uuid
+  from_transaction_id                                      String?                      @unique @db.Uuid
+  to_transaction_id                                        String?                      @unique @db.Uuid
+  amount                                                   Decimal                      @db.Decimal(20, 2)
+  fee                                                      Decimal                      @default(0.00) @db.Decimal(20, 2)
   note                                                     String?
-  transfer_date                                            DateTime           @db.Date
-  created_at                                               DateTime           @default(now()) @db.Timestamptz(6)
-  updated_at                                               DateTime           @default(now()) @db.Timestamptz(6)
-  deleted_at                                               DateTime?          @db.Timestamptz(6)
-  money_allocations                                        money_allocations? @relation(fields: [allocation_id], references: [id], onUpdate: NoAction)
-  transactions_transfers_from_transaction_idTotransactions transactions?      @relation("transfers_from_transaction_idTotransactions", fields: [from_transaction_id], references: [id], onUpdate: NoAction)
-  wallets_transfers_from_wallet_idTowallets                wallets            @relation("transfers_from_wallet_idTowallets", fields: [from_wallet_id], references: [id], onUpdate: NoAction)
-  transactions_transfers_to_transaction_idTotransactions   transactions?      @relation("transfers_to_transaction_idTotransactions", fields: [to_transaction_id], references: [id], onUpdate: NoAction)
-  wallets_transfers_to_wallet_idTowallets                  wallets            @relation("transfers_to_wallet_idTowallets", fields: [to_wallet_id], references: [id], onUpdate: NoAction)
-  allocation_job_destination                              allocation_job_destinations?
+  transfer_date                                            DateTime                     @db.Date
+  created_at                                               DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                                               DateTime                     @default(now()) @db.Timestamptz(6)
+  deleted_at                                               DateTime?                    @db.Timestamptz(6)
+  money_allocations                                        money_allocations?           @relation(fields: [allocation_id], references: [id], onUpdate: NoAction)
+  transactions_transfers_from_transaction_idTotransactions transactions?                @relation("transfers_from_transaction_idTotransactions", fields: [from_transaction_id], references: [id], onUpdate: NoAction)
+  wallets_transfers_from_wallet_idTowallets                wallets                      @relation("transfers_from_wallet_idTowallets", fields: [from_wallet_id], references: [id], onUpdate: NoAction)
+  transactions_transfers_to_transaction_idTotransactions   transactions?                @relation("transfers_to_transaction_idTotransactions", fields: [to_transaction_id], references: [id], onUpdate: NoAction)
+  wallets_transfers_to_wallet_idTowallets                  wallets                      @relation("transfers_to_wallet_idTowallets", fields: [to_wallet_id], references: [id], onUpdate: NoAction)
+  allocation_job_destination                               allocation_job_destinations?
+  edit_steps_before                                        allocation_edit_job_steps[]  @relation("edit_before")
+  edit_steps_after                                         allocation_edit_job_steps[]  @relation("edit_after")
 
   @@index([transfer_date(sort: Desc)], map: "idx_transfers_date")
   @@index([deleted_at], map: "idx_transfers_deleted_at")
@@ -312,22 +314,22 @@ model transfers {
 }
 
 model money_allocations {
-  id                                                  String      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  user_id                                             String      @db.Uuid
-  source_wallet_id                                    String      @db.Uuid
-  amount                                              Decimal     @db.Decimal(20, 2)
-  allocation_date                                     DateTime    @db.Date
+  id                                                  String                 @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id                                             String                 @db.Uuid
+  source_wallet_id                                    String                 @db.Uuid
+  amount                                              Decimal                @db.Decimal(20, 2)
+  allocation_date                                     DateTime               @db.Date
   note                                                String?
-  created_at                                          DateTime    @default(now()) @db.Timestamptz(6)
-  updated_at                                          DateTime    @default(now()) @db.Timestamptz(6)
-  deleted_at                                          DateTime?   @db.Timestamptz(6)
-  users                                               users       @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  wallets_money_allocations_source_wallet_idTowallets wallets     @relation("money_allocations_source_wallet_idTowallets", fields: [source_wallet_id], references: [id], onUpdate: NoAction)
+  created_at                                          DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at                                          DateTime               @default(now()) @db.Timestamptz(6)
+  deleted_at                                          DateTime?              @db.Timestamptz(6)
+  users                                               users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  wallets_money_allocations_source_wallet_idTowallets wallets                @relation("money_allocations_source_wallet_idTowallets", fields: [source_wallet_id], references: [id], onUpdate: NoAction)
   transfers                                           transfers[]
   job                                                 allocation_jobs?
+  edit_jobs                                           allocation_edit_jobs[]
 
   @@unique([id, user_id])
-
   @@index([user_id, deleted_at, allocation_date(sort: Desc)], map: "idx_money_allocations_user_date")
   @@index([source_wallet_id], map: "idx_money_allocations_source_wallet")
 }
@@ -415,30 +417,33 @@ model wallets {
   users                                                         users                              @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   allocation_jobs_source                                        allocation_jobs[]                  @relation("allocation_job_source")
   allocation_job_destinations                                   allocation_job_destinations[]
+  allocation_job_sources                                        allocation_job_destinations[]      @relation("job_destination_source")
+  edit_destinations                                             allocation_edit_job_steps[]        @relation("edit_destination")
+  edit_sources                                                  allocation_edit_job_steps[]        @relation("edit_source")
 }
 
 model allocation_jobs {
-  allocation_id      String?                      @unique @db.Uuid
-  allocation         money_allocations?           @relation(fields: [allocation_id, user_id], references: [id, user_id], onDelete: Restrict)
-  id                 String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  user_id            String                       @db.Uuid
-  idempotency_key    String                       @db.VarChar(128)
-  request_hash       String                       @db.Char(64)
-  source_wallet_id   String                       @db.Uuid
-  amount             Decimal                      @db.Decimal(20, 2)
-  allocation_date    DateTime                     @db.Date
-  note               String?
-  state              allocation_job_state         @default(queued)
-  lease_token        String?                      @db.Uuid
-  lease_expires_at   DateTime?                    @db.Timestamptz(6)
-  failure_code       String?                      @db.VarChar(80)
-  remaining_cancelled_at DateTime?                @db.Timestamptz(6)
-  reversed_at        DateTime?                    @db.Timestamptz(6)
-  created_at         DateTime                     @default(now()) @db.Timestamptz(6)
-  updated_at         DateTime                     @updatedAt @db.Timestamptz(6)
-  user               users                        @relation(fields: [user_id], references: [id], onDelete: Restrict)
-  source_wallet      wallets                      @relation("allocation_job_source", fields: [source_wallet_id], references: [id], onDelete: Restrict)
-  destinations       allocation_job_destinations[]
+  allocation_id          String?                       @unique @db.Uuid
+  allocation             money_allocations?            @relation(fields: [allocation_id, user_id], references: [id, user_id], onDelete: Restrict)
+  id                     String                        @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id                String                        @db.Uuid
+  idempotency_key        String                        @db.VarChar(128)
+  request_hash           String                        @db.Char(64)
+  source_wallet_id       String                        @db.Uuid
+  amount                 Decimal                       @db.Decimal(20, 2)
+  allocation_date        DateTime                      @db.Date
+  note                   String?
+  state                  allocation_job_state          @default(queued)
+  lease_token            String?                       @db.Uuid
+  lease_expires_at       DateTime?                     @db.Timestamptz(6)
+  failure_code           String?                       @db.VarChar(80)
+  remaining_cancelled_at DateTime?                     @db.Timestamptz(6)
+  reversed_at            DateTime?                     @db.Timestamptz(6)
+  created_at             DateTime                      @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime                      @updatedAt @db.Timestamptz(6)
+  user                   users                         @relation(fields: [user_id], references: [id], onDelete: Restrict)
+  source_wallet          wallets                       @relation("allocation_job_source", fields: [source_wallet_id], references: [id], onDelete: Restrict)
+  destinations           allocation_job_destinations[]
 
   @@unique([user_id, idempotency_key])
   @@unique([allocation_id, user_id])
@@ -446,18 +451,20 @@ model allocation_jobs {
 }
 
 model allocation_job_destinations {
-  id            String                       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  job_id        String                       @db.Uuid
-  wallet_id     String                       @db.Uuid
-  position      Int
-  amount        Decimal                      @db.Decimal(20, 2)
-  state         allocation_job_item_state    @default(pending)
-  transfer_id   String?                      @unique @db.Uuid
-  created_at    DateTime                     @default(now()) @db.Timestamptz(6)
-  updated_at    DateTime                     @updatedAt @db.Timestamptz(6)
-  job           allocation_jobs              @relation(fields: [job_id], references: [id], onDelete: Restrict)
-  wallet        wallets                      @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  transfer      transfers?                   @relation(fields: [transfer_id], references: [id], onDelete: Restrict)
+  id               String                    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  job_id           String                    @db.Uuid
+  wallet_id        String                    @db.Uuid
+  source_wallet_id String?                   @db.Uuid
+  source_wallet    wallets?                  @relation("job_destination_source", fields: [source_wallet_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  position         Int
+  amount           Decimal                   @db.Decimal(20, 2)
+  state            allocation_job_item_state @default(pending)
+  transfer_id      String?                   @unique @db.Uuid
+  created_at       DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime                  @updatedAt @db.Timestamptz(6)
+  job              allocation_jobs           @relation(fields: [job_id], references: [id], onDelete: Restrict)
+  wallet           wallets                   @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  transfer         transfers?                @relation(fields: [transfer_id], references: [id], onDelete: Restrict)
 
   @@unique([job_id, position])
   @@unique([job_id, wallet_id])
@@ -473,6 +480,49 @@ enum allocation_job_state {
   reversal_failed
   reversed
   reversing
+}
+
+model allocation_edit_jobs {
+  id               String                      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  allocation_id    String                      @db.Uuid
+  user_id          String                      @db.Uuid
+  idempotency_key  String                      @db.VarChar(128)
+  request_hash     String                      @db.Char(64)
+  state            allocation_job_state        @default(queued)
+  lease_token      String?                     @db.Uuid
+  lease_expires_at DateTime?                   @db.Timestamptz(6)
+  failure_code     String?
+  before_snapshot  Json
+  target_snapshot  Json
+  wallet_ids       String[]                    @db.Uuid
+  created_at       DateTime                    @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime                    @updatedAt @db.Timestamptz(6)
+  allocation       money_allocations           @relation(fields: [allocation_id, user_id], references: [id, user_id], onDelete: Restrict)
+  steps            allocation_edit_job_steps[]
+
+  @@unique([user_id, idempotency_key])
+  @@index([allocation_id, state])
+  @@index([state, lease_expires_at, created_at])
+}
+
+model allocation_edit_job_steps {
+  id                 String                    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  job_id             String                    @db.Uuid
+  position           Int
+  wallet_id          String                    @db.Uuid
+  before_transfer_id String?                   @db.Uuid
+  after_transfer_id  String?                   @db.Uuid
+  target_source_id   String?                   @db.Uuid
+  target_amount      Decimal?                  @db.Decimal(20, 2)
+  state              allocation_job_item_state @default(pending)
+  job                allocation_edit_jobs      @relation(fields: [job_id], references: [id], onDelete: Restrict)
+  wallet             wallets                   @relation("edit_destination", fields: [wallet_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  target_source      wallets?                  @relation("edit_source", fields: [target_source_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  before_transfer    transfers?                @relation("edit_before", fields: [before_transfer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  after_transfer     transfers?                @relation("edit_after", fields: [after_transfer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([job_id, position])
+  @@unique([job_id, wallet_id])
 }
 
 enum allocation_job_item_state {

@@ -70,6 +70,12 @@ export async function cleanupE2eUsers(
     select: { id: true },
   });
   const walletIds = wallets.map((wallet) => wallet.id);
+  await prisma.allocation_edit_job_steps.deleteMany({
+    where: { job: { user_id: { in: userIds } } },
+  });
+  await prisma.allocation_edit_jobs.deleteMany({
+    where: { user_id: { in: userIds } },
+  });
 
   await prisma.allocation_job_destinations.deleteMany({
     where: { job: { user_id: { in: userIds } } },

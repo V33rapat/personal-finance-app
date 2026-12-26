@@ -7,6 +7,8 @@ import { Prisma, type wallets } from '@prisma/client';
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { UpdateWalletDto } from './dto/update-wallet.dto';
 import { PrismaService } from '../prisma/prisma.service';
+import { lockWalletsForBalanceWrite } from './wallet-write-lock';
+import { activeEditStates } from '../allocation/job/allocation-edit-job-state';
 
 type WalletTreeNode = wallets & {
   children: WalletTreeNode[];
@@ -138,6 +140,37 @@ export class WalletService {
     const parentWalletChanged = wallet.parent_wallet_id !== nextParentWalletId;
 
     const updatedWallet = await this.prisma.$transaction(async (tx) => {
+      let currentWallet = wallet;
+      if (parentWalletChanged) {
+        await lockWalletsForBalanceWrite(tx, userId, [
+          walletId,
+          ...(nextParentWalletId ? [nextParentWalletId] : []),
+        ]);
+        currentWallet = await tx.wallets.findUniqueOrThrow({
+          where: { id: walletId },
+        });
+        if (currentWallet.parent_wallet_id !== wallet.parent_wallet_id)
+          throw new BadRequestException(
+            'Wallet hierarchy changed; refresh and try again',
+          );
+        const pendingEdit = await tx.allocation_edit_jobs.findFirst({
+          where: {
+            user_id: userId,
+            wallet_ids: {
+              hasSome: [
+                walletId,
+                ...(nextParentWalletId ? [nextParentWalletId] : []),
+              ],
+            },
+            state: { in: [...activeEditStates] },
+          },
+          select: { id: true },
+        });
+        if (pendingEdit)
+          throw new BadRequestException(
+            'Finish or cancel the allocation edit before moving this wallet',
+          );
+      }
       const nextWallet = await tx.wallets.update({
         where: {
           id: walletId,
@@ -157,7 +190,7 @@ export class WalletService {
         await tx.wallets.update({
           where: { id: wallet.parent_wallet_id },
           data: {
-            balance: { decrement: wallet.balance },
+            balance: { decrement: currentWallet.balance },
             updated_at: updatedAt,
           },
         });
@@ -167,7 +200,7 @@ export class WalletService {
         await tx.wallets.update({
           where: { id: nextParentWalletId },
           data: {
-            balance: { increment: wallet.balance },
+            balance: { increment: currentWallet.balance },
             updated_at: updatedAt,
           },
         });
@@ -217,11 +250,20 @@ export class WalletService {
           OR: [
             { source_wallet_id: walletId },
             { destinations: { some: { wallet_id: walletId } } },
+            { destinations: { some: { source_wallet_id: walletId } } },
           ],
         },
         select: { id: true },
       });
-      if (pendingJob)
+      const pendingEdit = await tx.allocation_edit_jobs.findFirst({
+        where: {
+          user_id: userId,
+          wallet_ids: { has: walletId },
+          state: { in: [...activeEditStates] },
+        },
+        select: { id: true },
+      });
+      if (pendingJob || pendingEdit)
         throw new BadRequestException(
           'Finish or cancel the allocation job before deleting this wallet',
         );

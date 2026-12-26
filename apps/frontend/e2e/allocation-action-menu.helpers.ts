@@ -111,7 +111,7 @@ export async function cleanupAllocationActionFixtures(page: Page, marker: string
   const response = await fetchJsonFromPage(page, "/api/allocation");
   if (!response.ok) return;
 
-  const allocations = response.data as Array<{ id: string; note: string | null }>;
+  const allocations = response.data as Array<{ id: string; note: string | null; edit_job_id?: string }>;
   const fixtureAllocations = allocations.filter((allocation) =>
     allocation.note?.startsWith(marker),
   );
@@ -119,6 +119,19 @@ export async function cleanupAllocationActionFixtures(page: Page, marker: string
   await page.evaluate(async (items) => {
     await Promise.all(
       items.map(async (allocation) => {
+        if (allocation.edit_job_id) {
+          const path = `/api/allocation-edit-jobs/${allocation.edit_job_id}`;
+          const reversal = await fetch(`${path}/reverse-all`, { method: "POST" });
+          if (!reversal.ok) throw new Error("Edit cleanup reversal failed");
+          for (let attempt = 0; attempt < 60; attempt++) {
+            const result = await fetch(path, { cache: "no-store" });
+            if (!result.ok) throw new Error("Edit cleanup status failed");
+            const job = await result.json();
+            if (["reversed", "completed", "cancelled_remaining"].includes(job.state)) break;
+            if (job.state === "reversal_failed" || attempt === 59) throw new Error("Edit cleanup did not finish");
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+        }
         const response = await fetch(`/api/allocation/${allocation.id}`, { method: "DELETE" });
         if (!response.ok) throw new Error(`Allocation cleanup failed: ${response.status}`);
         const { jobId } = await response.json();

@@ -58,7 +58,8 @@ export default function AllocationHistory({
       ) : (
         <div className="mt-5 space-y-3">
           {allocations.map((allocation) => {
-            const state = allocation.job_state;
+            const state = allocation.edit_job_state ?? allocation.job_state;
+            const mixedSources = allocation.destinations.some(destination => destination.source_wallet_id && destination.source_wallet_id !== allocation.source_wallet_id);
             const inProgress = !!state && state !== "completed" && state !== "cancelled_remaining";
             return (
               <article
@@ -72,13 +73,13 @@ export default function AllocationHistory({
                       {TH_TEXT.allocation.sourceWallet}
                     </p>
                     <p className="mt-1 truncate text-sm font-semibold text-slate-900 dark:text-slate-50">
-                      {allocation.source_wallet_name}
+                      {mixedSources ? "หลายกระเป๋า" : allocation.source_wallet_name}
                     </p>
                     <p className="mt-2 text-lg font-bold text-slate-900 dark:text-slate-50">
                       {formatWalletMoney(allocation.amount)}
                     </p>
                     {state === "cancelled_remaining" && <p className="text-sm">ยกเลิกส่วนที่เหลือ · โอนจริง {formatWalletMoney(allocation.amount)} จาก {formatWalletMoney(allocation.planned_amount ?? allocation.amount)}</p>}
-                    {inProgress && <p className="text-sm">{state === "failed" ? "หยุดชั่วคราว" : state === "reversal_failed" ? "ย้อนเงินไม่สำเร็จ" : state === "reversing" ? "กำลังย้อนเงิน" : state === "queued" ? "รอดำเนินการ" : "กำลังจัดสรร"} · จาก {formatWalletMoney(allocation.planned_amount ?? allocation.amount)}</p>}
+                    {inProgress && <p className="text-sm">{state === "failed" ? "หยุดชั่วคราว" : state === "reversal_failed" ? "ย้อนเงินไม่สำเร็จ" : state === "reversing" ? "กำลังย้อนเงิน" : state === "queued" ? "รอดำเนินการ" : allocation.edit_job_id ? "กำลังแก้ไข" : "กำลังจัดสรร"}{!allocation.edit_job_id && ` · จาก ${formatWalletMoney(allocation.planned_amount ?? allocation.amount)}`}</p>}
                   </div>
 
                   <div>
@@ -92,7 +93,7 @@ export default function AllocationHistory({
                           className="max-w-full truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                           title={`${destination.wallet_name} ${formatWalletMoney(destination.amount)}`}
                         >
-                          {destination.wallet_name} ({formatWalletMoney(destination.amount)})
+                          {mixedSources && destination.source_wallet_name ? `${destination.source_wallet_name} → ` : ""}{destination.wallet_name} ({formatWalletMoney(destination.amount)})
                         </span>
                       ))}
                     </div>
@@ -113,6 +114,7 @@ export default function AllocationHistory({
                   {inProgress ? <button type="button" className="justify-self-start rounded-md border border-slate-300 px-3 py-2 text-sm font-medium dark:border-slate-700" onClick={() => onTrack(allocation)}>{state === "failed" ? "ทำต่อหรือยกเลิก" : "ดูสถานะ"}</button> : <AllocationActionMenu
                     label={TH_TEXT.allocation.actionsFor.replace("%s", formatDate(allocation.allocation_date))}
                     disabled={isSaving}
+                    disableDuplicate={Number(allocation.amount) === 0}
                     onEdit={() => onEdit(allocation)}
                     onDuplicate={() => onDuplicate(allocation)}
                     onDelete={() => onDelete(allocation)}

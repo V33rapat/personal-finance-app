@@ -9,6 +9,8 @@ import { readApiResponse } from "@/lib/api";
 import { getAllocationValidationError } from "../lib/allocationValidation";
 
 interface ApiAllocationDestination {
+  source_wallet_id?: string;
+  source_wallet_name?: string;
   transfer_id: string;
   wallet_id: string;
   wallet_name: string;
@@ -16,6 +18,8 @@ interface ApiAllocationDestination {
 }
 
 interface ApiAllocation {
+  edit_job_id?: string;
+  edit_job_state?: string;
   job_id?: string;
   job_state?: string;
   planned_amount?: string;
@@ -31,6 +35,7 @@ interface ApiAllocation {
 }
 
 export interface AllocationDestinationValues {
+  source_wallet_id?: string;
   wallet_id: string;
   amount: string;
 }
@@ -44,6 +49,8 @@ export interface AllocationFormValues {
 }
 
 export interface MoneyAllocation {
+  edit_job_id?: string;
+  edit_job_state?: string;
   job_id?: string;
   job_state?: string;
   planned_amount?: string;
@@ -56,6 +63,8 @@ export interface MoneyAllocation {
   created_at: string;
   updated_at: string;
   destinations: Array<{
+    source_wallet_id?: string;
+    source_wallet_name?: string;
     transfer_id: string;
     wallet_id: string;
     wallet_name: string;
@@ -74,6 +83,8 @@ function getDateOnly(value: string | null | undefined) {
 
 function mapApiAllocation(allocation: ApiAllocation): MoneyAllocation {
   return {
+    edit_job_id: allocation.edit_job_id,
+    edit_job_state: allocation.edit_job_state,
     job_id: allocation.job_id,
     job_state: allocation.job_state,
     planned_amount: allocation.planned_amount,
@@ -88,6 +99,8 @@ function mapApiAllocation(allocation: ApiAllocation): MoneyAllocation {
     destinations: Array.isArray(allocation.destinations)
       ? allocation.destinations.map((destination) => ({
           transfer_id: destination.transfer_id,
+          source_wallet_id: destination.source_wallet_id,
+          source_wallet_name: destination.source_wallet_name,
           wallet_id: destination.wallet_id,
           wallet_name: destination.wallet_name,
           amount: String(destination.amount ?? "0"),
@@ -104,6 +117,7 @@ function toPayload(values: AllocationFormValues) {
     note: values.note.trim() || null,
     destinations: values.destinations.map((destination) => ({
       wallet_id: destination.wallet_id,
+      source_wallet_id: destination.source_wallet_id,
       amount: Number(destination.amount),
     })),
   };
@@ -117,6 +131,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pendingJob = useRef<{ payload: string; key: string } | null>(null);
+  const pendingEdit = useRef<{ payload: string; key: string } | null>(null);
   const [jobRevision, setJobRevision] = useState(0);
 
   const loadAllocations = useCallback(async (background = false) => {
@@ -190,7 +205,7 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
   );
 
   const updateAllocation = useCallback(
-    async (id: string, values: AllocationFormValues, expectedUpdatedAt?: string) => {
+    async (id: string, values: AllocationFormValues, expectedUpdatedAt?: string, onEditStarted?: (id: string) => void) => {
       const existing = allocations.find((allocation) => allocation.id === id) ?? null;
       const validationError = getAllocationValidationError(values, wallets, existing);
 
@@ -205,12 +220,19 @@ export function useAllocation({ wallets, onChanged }: UseAllocationOptions) {
       setError(null);
 
       try {
+        const payload = JSON.stringify({ ...toPayload(values), expected_updated_at: expectedUpdatedAt });
+        if (pendingEdit.current?.payload !== id + payload) pendingEdit.current = { payload: id + payload, key: crypto.randomUUID() };
         const response = await fetch(`/api/allocation/${id}`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...toPayload(values), expected_updated_at: expectedUpdatedAt }),
+          headers: { "Content-Type": "application/json", "Idempotency-Key": pendingEdit.current.key },
+          body: payload,
         });
-        const data = await readApiResponse<ApiAllocation>(response, router);
+        const data = await readApiResponse<ApiAllocation | { editJobId: string }>(response, router);
+        pendingEdit.current = null;
+        if ("editJobId" in data) {
+          onEditStarted?.(data.editJobId);
+          return true;
+        }
         const allocation = mapApiAllocation(data);
 
         setAllocations((current) =>
