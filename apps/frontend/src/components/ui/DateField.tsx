@@ -250,11 +250,12 @@ export default function DateField({
   };
 
   const selectCalendarDate = (date: Date | undefined) => {
-    if (!date) return;
-    const isoDate = fromLocalCalendarDate(date);
-    setDraft(formatDateInput(isoDate));
-    reportValidity(true);
-    submitValue(isoDate);
+    if (date) {
+      const isoDate = fromLocalCalendarDate(date);
+      setDraft(formatDateInput(isoDate));
+      reportValidity(true);
+      submitValue(isoDate);
+    }
     setIsCalendarOpen(false);
     inputRef.current?.focus();
   };
